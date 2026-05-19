@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-05-19
+
+### Fixed
+
+- **`relic checkpoint list` crash**: `style.BRAND` attribute does not exist; replaced with `style.MARK`. Discovered during dogfood testing immediately after 0.9.0 release.
+
 ## [0.9.0] - 2026-05-19
 
 ### Added

@@ -643,7 +643,7 @@ def checkpoint_list_cmd() -> None:
         cp = load_checkpoint(None if "checkpoint.toon" == Path(path).name else Path(path).stem)
         phase = cp.phase if cp else ""
         done_count = len(cp.done) if cp else 0
-        console.print(f"   {style.BRAND} [bold]{name}[/bold]  {style.dim(phase)}")
+        console.print(f"   {style.MARK} [bold]{name}[/bold]  {style.dim(phase)}")
         console.print(style.dim(f"         done: {done_count}  path: {path}"))
     console.print()
 

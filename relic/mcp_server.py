@@ -28,6 +28,13 @@ from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
 from relic import freshness as _freshness
+from relic.checkpoint import (
+    checkpoint_to_toon,
+    close_checkpoint,
+    list_checkpoints,
+    load_checkpoint,
+    save_checkpoint,
+)
 from relic.diff import compute_diff, diff_to_toon
 from relic.indexer import incremental_index, load_graph
 from relic.search import (
@@ -299,6 +306,41 @@ async def list_tools() -> list[Tool]:
                 "properties": {},
             },
         ),
+        Tool(
+            name="relic_checkpoint",
+            description=(
+                "Persistent task state across sessions/compactions. "
+                "save: merge delta (done[], in_progress[], constraints[], next_steps[], phase). "
+                "load: read state as TOON. close: delete + log one line. list: show all. "
+                "done/constraints are additive; in_progress/next_steps replace."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["save", "load", "close", "list"]},
+                    "task": {"type": "string"},
+                    "task_name": {"type": "string"},
+                    "phase": {"type": "string"},
+                    "done": {"type": "array", "items": {"type": "object"}},
+                    "in_progress": {"type": "array", "items": {"type": "object"}},
+                    "constraints": {"type": "array", "items": {"type": "object"}},
+                    "next_steps": {"type": "array", "items": {"type": "object"}},
+                },
+                "required": ["action"],
+            },
+        ),
+        Tool(
+            name="relic_session_start",
+            description=(
+                "MUST call at start of every new conversation. "
+                "Returns index freshness + checkpoint state (phase, done, in_progress, "
+                "constraints, next_steps) in one TOON — restores context after compaction."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {"task": {"type": "string"}},
+            },
+        ),
     ]
 
 
@@ -318,6 +360,10 @@ async def call_tool(name: str, arguments: dict | None) -> list[TextContent]:
         return await _handle_reindex()
     if name == "relic_diff":
         return _handle_diff()
+    if name == "relic_checkpoint":
+        return _handle_checkpoint(args)
+    if name == "relic_session_start":
+        return _handle_session_start(args)
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -564,6 +610,60 @@ def _handle_diff() -> list[TextContent]:
     if not result["stale"]:
         return _wrap("status: up-to-date — no changes since last index", call_type="diff")
     return _wrap(diff_to_toon(result), call_type="diff")
+
+
+def _handle_checkpoint(args: dict) -> list[TextContent]:
+    action = args.get("action", "")
+    task = args.get("task") or None
+
+    if action == "load":
+        cp = load_checkpoint(task)
+        if not cp:
+            label = f" '{task}'" if task else ""
+            return _wrap(f"no active checkpoint{label} — call save to create one.", call_type="query")
+        return _wrap(checkpoint_to_toon(cp), call_type="query")
+
+    if action == "save":
+        cp = save_checkpoint(
+            task=task,
+            phase=args.get("phase"),
+            done=args.get("done"),
+            in_progress=args.get("in_progress"),
+            constraints=args.get("constraints"),
+            next_steps=args.get("next_steps"),
+            task_name=args.get("task_name"),
+        )
+        return _wrap(f"checkpoint saved: {cp.task} — {cp.phase or 'no phase set'}", call_type="query")
+
+    if action == "close":
+        existed = close_checkpoint(task)
+        if not existed:
+            label = f" '{task}'" if task else ""
+            return _wrap(f"no active checkpoint{label} to close.", call_type="query")
+        return _wrap("checkpoint closed and logged. .knowledge/checkpoint.toon deleted.", call_type="query")
+
+    if action == "list":
+        active = list_checkpoints()
+        if not active:
+            return _wrap("no active checkpoints.", call_type="query")
+        lines = [f"active_checkpoints[{len(active)}]{{task,path}}:"]
+        for name, path in active:
+            lines.append(f"  {name},{path}")
+        return _wrap("\n".join(lines), call_type="query")
+
+    return _wrap(f"unknown action '{action}'. use: save | load | close | list", call_type="query")
+
+
+def _handle_session_start(args: dict) -> list[TextContent]:
+    task = args.get("task") or None
+    cp = load_checkpoint(task)
+    if not cp:
+        body = (
+            "no active checkpoint — starting fresh session.\ncall relic_checkpoint save to begin tracking task state."
+        )
+    else:
+        body = checkpoint_to_toon(cp)
+    return _wrap(body, call_type="query")
 
 
 # ---------------------------------------------------------------------------

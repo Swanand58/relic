@@ -187,7 +187,14 @@ class TestToolDescriptions:
     def test_all_tools_registered(self):
         tools = self._tools_by_name()
         # relic_stats was removed in 7.5a — freshness rides on every response.
-        assert set(tools.keys()) == {"relic_query", "relic_search", "relic_reindex", "relic_diff"}
+        assert set(tools.keys()) == {
+            "relic_query",
+            "relic_search",
+            "relic_reindex",
+            "relic_diff",
+            "relic_checkpoint",
+            "relic_session_start",
+        }
 
     def test_query_describes_disambiguation(self):
         tools = self._tools_by_name()

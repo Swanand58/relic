@@ -1,7 +1,7 @@
 # Relic MCP Server
 
 Relic exposes a Model Context Protocol (MCP) server over stdio. Any MCP-compatible
-agent can call the four relic tools natively — no shell commands, no prompting required.
+agent can call the seven relic tools natively — no shell commands, no prompting required.
 
 ```bash
 relic mcp    # start the server (stdio transport)
@@ -270,6 +270,143 @@ changed_symbols[4]{file,name,status}:
 
 ---
 
+### `relic_session_start`
+
+Restore task context at the start of every conversation or after context compaction.
+
+**When to call:** MUST be the first relic call in every new conversation.
+
+**Parameters:** none.
+
+**Output:**
+
+```
+index{age_s,stale,files_changed}: 12,false,0
+cost{response_tokens,focus_file_tokens}: 180,0
+
+session_start: no active checkpoint
+```
+
+Or, if a checkpoint exists:
+
+```
+index{age_s,stale,files_changed}: 12,false,0
+cost{response_tokens,focus_file_tokens}: 450,0
+
+session_start: checkpoint restored
+
+checkpoint{task,phase,updated,sessions}: oauth-payments,Phase 3/4 — token refresh,2026-05-19T11:35:00+00:00,3
+
+done[2]{file,note}:
+  src/auth/oauth.py,refresh flow implemented
+  tests/test_oauth.py,unit tests passing
+
+in_progress[1]{file,note,pct}:
+  src/auth/middleware.py,attach refresh token to every request,60
+
+constraints[1]{file,note}:
+  src/auth/oauth.py,token TTL is 15 min — do not extend without security review
+
+next_steps[2]{file,note}:
+  src/api/views.py,wire middleware into view layer
+  tests/test_integration.py,add integration test for token expiry path
+```
+
+**Notes:**
+- ~180 tokens when no checkpoint, ~450 tokens when one exists — far cheaper than
+  re-reading files or context to rediscover task state.
+- `sessions` increments each time the checkpoint is loaded, tracking how many
+  conversations have touched this task.
+
+---
+
+### `relic_checkpoint`
+
+Save and restore task state across sessions and context compactions.
+
+**When to call:**
+- `save` — before ending a session or when context approaches limits
+- `load` — to inspect current state (session_start does this automatically)
+- `close` — when a PR is merged or task is abandoned (logs one summary line)
+- `list` — to see all named checkpoints (for parallel tasks)
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `action` | string | yes | — | `"save"`, `"load"`, `"close"`, or `"list"` |
+| `task` | string | no | `null` | Named task (omit for default checkpoint) |
+| `name` | string | no | `null` | Display name for the task |
+| `phase` | string | no | `null` | Current phase description |
+| `done` | array | no | `[]` | Delta list of `[file, note]` pairs — additive, merged with existing |
+| `in_progress` | array | no | `[]` | Replaces current in-progress list: `[file, note, pct]` triples |
+| `constraints` | array | no | `[]` | Delta list of `[file, note]` pairs — additive |
+| `next_steps` | array | no | `[]` | Replaces current next-steps list: `[file, note]` pairs |
+
+**Delta merge semantics:** `done` and `constraints` are additive (send only new
+entries each call). `in_progress` and `next_steps` replace fully (they change
+every session). This means agents never need to resend the full done list.
+
+**Output (save):**
+
+```
+checkpoint{task,phase,updated,sessions}: oauth-payments,Phase 3/4,2026-05-19T11:35:00+00:00,2
+done[2]{file,note}: ...
+```
+
+**Output (close):**
+
+```
+checkpoint closed — task logged, checkpoint.toon deleted.
+```
+
+**Storage:** `.knowledge/checkpoint.toon` (default), `.knowledge/checkpoints/NAME.toon`
+(named), `.knowledge/checkpoint_log.toon` (closed-task history). All TOON format.
+
+---
+
+### `relic_annotate`
+
+Attach a constraint or note to a file — surfaces automatically in every future
+`relic_query` for that file.
+
+**When to call:** when you discover a non-obvious constraint, frozen interface,
+or "gotcha" that future agents (or your future self after compaction) would
+otherwise re-learn the hard way.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `file` | string | yes | — | Relative file path to annotate |
+| `rule` | string | yes | — | The constraint or note text |
+| `permanent` | boolean | no | `false` | `true` = codebase invariant, survives checkpoint close. `false` = task-scoped, cleaned up on `relic_checkpoint close`. |
+
+**Output:**
+
+```
+annotated: src/auth/oauth.py
+scope: permanent
+rule: token TTL is 15 min — do not extend without security review
+```
+
+**How annotations surface:** every `relic_query` for an annotated file appends
+an `annotations[N]{scope,rule,added}` TOON block at the end of the response.
+No extra tool call needed.
+
+```
+annotations[1]{scope,rule,added}:
+  permanent,token TTL is 15 min — do not extend without security review,2026-05-19
+```
+
+**Permanent vs task-scoped:**
+- `permanent=true` — codebase invariants (security constraints, API contracts,
+  intentional quirks). Written once, never auto-cleaned.
+- `permanent=false` (default) — task notes (WIP decisions, current PR context).
+  Deleted automatically when `relic_checkpoint close` runs.
+
+---
+
 ## Response headers
 
 Every MCP response is prefixed with two lines:
@@ -341,6 +478,45 @@ so you don't need to read the caller file to understand the dependency.
 ---
 
 ## Workflow examples
+
+### Starting a new conversation
+
+```
+→ relic_session_start()
+  Returns freshness header + active checkpoint (if any).
+  No checkpoint → proceed normally.
+  Checkpoint present → task/phase/done/constraints restored, skip re-reading files.
+```
+
+### Saving progress before ending a session
+
+```
+→ relic_checkpoint(action="save", phase="Phase 3/4 — token refresh",
+    done=[["src/auth/oauth.py", "refresh flow implemented"]],
+    in_progress=[["src/auth/middleware.py", "attach token to request", 60]],
+    next_steps=[["src/api/views.py", "wire middleware"]])
+  Done/constraints are additive — only send new entries.
+  In_progress/next_steps replace — send the full current list.
+```
+
+### Annotating a constraint you just discovered
+
+```
+→ relic_annotate(file="src/auth/oauth.py",
+    rule="token TTL is 15 min — do not extend without security review",
+    permanent=True)
+  Surfaces in every future relic_query("src/auth/oauth.py") automatically.
+```
+
+### Closing a task on PR merge
+
+```
+→ relic_checkpoint(action="close")
+  Deletes checkpoint.toon, writes one line to checkpoint_log.toon.
+  Cleans up task-scoped annotations (permanent annotations survive).
+```
+
+---
 
 ### Before editing a file
 

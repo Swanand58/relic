@@ -187,17 +187,20 @@ Writes agent instructions and registers the relic MCP server in the right config
 
 ## MCP tools
 
-Relic exposes four tools over MCP (stdio transport). Every response is prefixed
+Relic exposes seven tools over MCP (stdio transport). Every response is prefixed
 with an `index{age_s,stale,files_changed}` freshness header and a
 `cost{response_tokens,focus_file_tokens}` header so agents know when to reindex
 and can decide whether to skip a query on small files.
 
 | Tool | When to call |
 |---|---|
-| `relic_query` | Before editing unfamiliar code — returns imports, exports (with intent), signatures, neighbors, callers, calls, decorators, test files. Supports batch (`"A B C"`), dotted notation (`Class.method`), `include_intent` toggle. Shorthands: `"impact:TARGET"` for blast-radius, `"A->B"` for shortest path. |
-| `relic_search` | When you don't know where a class/function/file lives. Quote the query (`"error message"`) to search string literals inside function bodies. |
-| `relic_reindex` | When the response header reports `stale=true`, or after creating, editing, or deleting source files. Incremental, sub-second. |
-| `relic_diff` | When you want a per-file breakdown of what changed before reindexing |
+| `relic_session_start` | **First call every conversation.** Returns index freshness + full checkpoint state — restores task context after compaction. |
+| `relic_query` | Before editing unfamiliar code — imports, exports (with intent), signatures, callers, decorators. Batch (`"A B C"`), dotted (`Class.method`). Shorthands: `"impact:TARGET"`, `"A->B"`, `"cycles"`. |
+| `relic_search` | When you don't know where a class/function/file lives. Quote for string literal search. |
+| `relic_reindex` | When header reports `stale=true`, or after creating/editing/deleting files. Incremental, sub-second. |
+| `relic_diff` | Per-file breakdown of what changed before reindexing. |
+| `relic_checkpoint` | `save` task state before ending a session · `load` to read · `close` when PR merged (auto-cleans task annotations) · `list` active tasks. |
+| `relic_annotate` | Attach a constraint to a file — surfaces in every future `relic_query` for that file. `permanent=true` for codebase invariants (frozen signatures, intentional quirks). |
 
 See [docs/MCP.md](https://github.com/Swanand58/relic/blob/main/docs/MCP.md) for full tool reference and agent setup.
 
@@ -333,7 +336,16 @@ relic audit                        # measure relic's own token footprint
 relic audit --usage                # show per-tool MCP call counts
 relic benchmark <file>             # compare token cost of context with vs without relic
 relic benchmark <symbol> --vs ripgrep  # compare relic vs ripgrep for a symbol search
-relic mcp                          # start MCP stdio server (4 tools)
+relic checkpoint save [--name N] [--phase P]  # save task state
+relic checkpoint load [--task N]   # print current checkpoint as TOON
+relic checkpoint close [--task N]  # done: delete checkpoint, log summary, clean task annotations
+relic checkpoint list              # show active checkpoints
+relic checkpoint log [--clear]     # show/clear closed-task history
+
+relic annotate <file> <rule> [--permanent]  # attach constraint to a file
+relic annotations [file]           # list all annotations
+
+relic mcp                          # start MCP stdio server (7 tools)
 
 relic --list                       # list subprojects (if relic.yaml exists)
 relic --init <agent>               # write agent config + MCP registration
@@ -437,6 +449,39 @@ Opens a self-contained D3.js force-directed graph in your browser. Node size = P
 - **Filter dropdowns** → filter by language, community, or subproject with auto-zoom to matching nodes
 - **Search box** → highlight matching nodes by filename
 - **Zoom controls** → in/out/reset
+
+---
+
+## Session memory — long PRs across multiple days
+
+Agents working on large PRs (dozens of files, multiple sessions, context compactions) lose task state when context is compacted. They re-read files they already processed and re-discover constraints they already found.
+
+Relic's checkpoint system gives agents persistent task memory that survives any compaction:
+
+```bash
+# agent starts every conversation with:
+relic_session_start          # → restores phase, done files, in-progress focus, constraints, next steps
+
+# as work progresses:
+relic_checkpoint save        # mark files done, update in-progress, record constraints
+relic_annotate payments/processor.py "process() signature FROZEN — 3 callers in views.py" permanent=true
+
+# when PR is merged:
+relic_checkpoint close       # deletes checkpoint, cleans task annotations, logs one summary line
+```
+
+Checkpoint state is stored in `.knowledge/checkpoint.toon`. `relic_session_start` returns it combined with the freshness header — one call, ~450 tokens, agent oriented instantly.
+
+**Two annotation scopes:**
+- `permanent=true` — codebase invariant; surfaces in `relic_query` forever (frozen signatures, intentional quirks)
+- default (task-scoped) — removed automatically on `relic_checkpoint close`
+
+```bash
+relic checkpoint save --name oauth-payments --phase "phase 2/4"
+relic checkpoint list
+relic checkpoint log          # history of closed tasks
+relic annotations             # list all annotations
+```
 
 ---
 

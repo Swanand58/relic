@@ -56,6 +56,7 @@ class TestComputeAudit:
             "relic_diff",
             "relic_checkpoint",
             "relic_session_start",
+            "relic_annotate",
         }
 
     def test_mcp_breakdown_each_entry_shape(self, tmp_path: Path):

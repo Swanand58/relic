@@ -669,6 +669,49 @@ def checkpoint_log_cmd(
     print(_LOG_FILE.read_text(encoding="utf-8"))
 
 
+@app.command(name="annotate")
+def annotate_cmd(
+    file: str = typer.Argument(..., help="File path to annotate (relative to project root)."),
+    rule: str = typer.Argument(..., help="Constraint or note to attach."),
+    permanent: bool = typer.Option(False, "--permanent", "-p", help="Survive checkpoint close (codebase invariant)."),
+) -> None:
+    """Attach a constraint or note to a file.
+
+    Surfaces automatically in relic_query output for that file.
+    Use --permanent for codebase invariants (e.g. frozen signatures, intentional quirks).
+    Default is task-scoped — removed when `relic checkpoint close` is run.
+    """
+    from relic.annotations import add_annotation
+
+    add_annotation(file, rule, permanent=permanent)
+    scope = "permanent" if permanent else "task-scoped"
+    console.print(style.success(f"annotated: {file}"))
+    console.print(style.dim(f"   scope: {scope}"))
+    console.print(style.dim(f"   rule:  {rule}"))
+
+
+@app.command(name="annotations")
+def annotations_cmd(
+    file: Optional[str] = typer.Argument(None, help="Filter to a specific file (omit for all)."),
+) -> None:
+    """List all annotations, optionally filtered by file."""
+    from relic.annotations import list_annotations
+
+    entries = list_annotations(file)
+    if not entries:
+        label = f" for {file}" if file else ""
+        console.print(style.dim(f"   no annotations{label}."))
+        return
+    console.print(style.header("annotations"))
+    console.print()
+    for e in entries:
+        scope_color = "green" if e["scope"] == "permanent" else style.DIM
+        console.print(f"   [{scope_color}]{e['scope']:<10}[/]  [bold]{e['file']}[/bold]")
+        console.print(f"   {' ' * 10}  {style.dim(e['rule'])}")
+        console.print(f"   {' ' * 10}  {style.dim('added: ' + e['added'])}")
+        console.print()
+
+
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,

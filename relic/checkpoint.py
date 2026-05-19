@@ -220,6 +220,11 @@ def close_checkpoint(task: str | None = None) -> bool:
     _LOG_FILE.write_text(header + "\n" + "\n".join(f"  {e}" for e in existing_entries), encoding="utf-8")
 
     path.unlink()
+
+    # Clean up task-scoped annotations alongside the checkpoint
+    from relic.annotations import delete_task_annotations
+
+    delete_task_annotations()
     return True
 
 

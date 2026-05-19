@@ -194,6 +194,7 @@ class TestToolDescriptions:
             "relic_diff",
             "relic_checkpoint",
             "relic_session_start",
+            "relic_annotate",
         }
 
     def test_query_describes_disambiguation(self):

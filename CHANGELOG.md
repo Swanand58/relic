@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-05-19
+
+### Added
+
+- **Session memory — checkpoint system**: agents working on long PRs across multiple sessions and context compactions no longer lose task state. `relic_session_start` (new MCP tool, MUST call at conversation start) restores phase, done files, in-progress focus, discovered constraints, and next steps in one ~450-token call.
+- **`relic_checkpoint` MCP tool**: `save` (delta merge — done/constraints additive, in_progress/next_steps replace), `load`, `close` (deletes checkpoint + logs one line), `list`. Named tasks via `task=NAME` for parallel work.
+- **`relic_annotate` MCP tool**: attach a constraint or note to a file — surfaces automatically in every future `relic_query` for that file. `permanent=true` for codebase invariants (survive checkpoint close indefinitely); default is task-scoped (cleaned up on `relic_checkpoint close`).
+- **Annotations surface in `relic_query`**: `relic_query <file>` now appends an `annotations[N]{scope,rule,added}` TOON block when annotations exist for that file.
+- **CLI commands**: `relic checkpoint save|load|close|list|log`, `relic annotate <file> <rule> [--permanent]`, `relic annotations [file]`.
+- **Storage**: `.knowledge/checkpoint.toon` (default), `.knowledge/checkpoints/NAME.toon` (named), `.knowledge/checkpoint_log.toon` (closed-task history), `.knowledge/annotations.toon`. All TOON format, no JSON or Markdown.
+- **CLAUDE.md rules updated**: `relic_session_start`, `relic_checkpoint save/close`, and `relic_annotate` rules added to all agent config templates.
+
+### Changed
+
+- `TAX_HEALTHY` raised 1800→2100, `TAX_WARN` raised 2400→2800 to reflect 7 MCP tools (~1950 token baseline).
+
 ## [0.8.3] - 2026-05-11
 
 ### Fixed

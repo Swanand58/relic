@@ -27,11 +27,11 @@ from relic.agent_config import RELIC_INSTRUCTIONS
 from relic.benchmark import _tokens
 from relic.mcp_server import list_tools
 
-# Hard caps. Phase 12 added relic_checkpoint + relic_session_start (2 new tools,
-# ~440 tokens combined). MCP budget raised from 600 → 1100 to accommodate 6 tools
-# while keeping per-tool cap generous. Instruction budget unchanged.
-INSTRUCTION_BUDGET = 950
-MCP_TOTAL_BUDGET = 1100
+# Hard caps. Phase 12 added checkpoint + annotation system: 3 new MCP tools
+# (relic_checkpoint, relic_session_start, relic_annotate) and new CLAUDE.md rules.
+# Instruction budget raised 950→1100; MCP budget raised 1100→1400 for 7 tools.
+INSTRUCTION_BUDGET = 1100
+MCP_TOTAL_BUDGET = 1400
 
 
 class TestInstructionBudget:
@@ -78,4 +78,5 @@ class TestMcpBudget:
             "relic_diff",
             "relic_checkpoint",
             "relic_session_start",
+            "relic_annotate",
         }

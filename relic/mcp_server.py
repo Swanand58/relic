@@ -341,6 +341,24 @@ async def list_tools() -> list[Tool]:
                 "properties": {"task": {"type": "string"}},
             },
         ),
+        Tool(
+            name="relic_annotate",
+            description=(
+                "Attach a constraint or note to a file — surfaces in every future relic_query "
+                "for that file. Use permanent=true for codebase invariants (survive task close); "
+                "default is task-scoped (removed on relic_checkpoint close). "
+                "Examples: frozen signatures, intentional quirks, known gotchas."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "file": {"type": "string", "description": "File path (relative to project root)."},
+                    "rule": {"type": "string", "description": "Constraint or note to attach."},
+                    "permanent": {"type": "boolean", "description": "Survive checkpoint close (default false)."},
+                },
+                "required": ["file", "rule"],
+            },
+        ),
     ]
 
 
@@ -364,6 +382,8 @@ async def call_tool(name: str, arguments: dict | None) -> list[TextContent]:
         return _handle_checkpoint(args)
     if name == "relic_session_start":
         return _handle_session_start(args)
+    if name == "relic_annotate":
+        return _handle_annotate(args)
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -527,13 +547,22 @@ def _query_single(
     node_data = G.nodes[node_id]
     focus_path = node_data.get("path", node_id) if node_data.get("ntype") == "symbol" else node_id
 
-    return _to_toon(
+    toon = _to_toon(
         subgraph,
         focus_path,
         exclude_tests=exclude_tests,
         max_neighbor_symbols=max_neighbor_symbols,
         include_intent=include_intent,
     )
+
+    # Append any annotations for the focus file
+    from relic.annotations import annotations_to_toon
+
+    ann = annotations_to_toon(focus_path)
+    if ann:
+        toon = toon + "\n\n" + ann
+
+    return toon
 
 
 def _handle_search(args: dict) -> list[TextContent]:
@@ -652,6 +681,21 @@ def _handle_checkpoint(args: dict) -> list[TextContent]:
         return _wrap("\n".join(lines), call_type="query")
 
     return _wrap(f"unknown action '{action}'. use: save | load | close | list", call_type="query")
+
+
+def _handle_annotate(args: dict) -> list[TextContent]:
+    file = args.get("file", "").strip()
+    rule = args.get("rule", "").strip()
+    permanent = bool(args.get("permanent", False))
+
+    if not file or not rule:
+        return _wrap("Error: file and rule are required.", call_type="query")
+
+    from relic.annotations import add_annotation
+
+    add_annotation(file, rule, permanent=permanent)
+    scope = "permanent" if permanent else "task-scoped"
+    return _wrap(f"annotated: {file}\nscope: {scope}\nrule: {rule}", call_type="query")
 
 
 def _handle_session_start(args: dict) -> list[TextContent]:

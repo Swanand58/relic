@@ -571,6 +571,104 @@ def cycles_cmd(
     err_console.print(style.dim(f"cycles: {len(cycles)} found"))
 
 
+checkpoint_app = typer.Typer(name="checkpoint", help="Persistent task state across sessions.", no_args_is_help=True)
+app.add_typer(checkpoint_app)
+
+
+@checkpoint_app.command(name="save")
+def checkpoint_save_cmd(
+    task: Optional[str] = typer.Option(None, "--task", "-t", help="Named task (omit for default)."),
+    task_name: Optional[str] = typer.Option(None, "--name", "-n", help="Display name (e.g. 'oauth-payments')."),
+    phase: Optional[str] = typer.Option(None, "--phase", "-p", help="Current phase description."),
+) -> None:
+    """Save or update the current task checkpoint.
+
+    Creates a checkpoint if none exists. Subsequent calls merge delta updates —
+    you do not need to resend the full done list each time.
+    """
+    from relic.checkpoint import save_checkpoint
+
+    cp = save_checkpoint(task=task, phase=phase, task_name=task_name)
+    console.print(style.success(f"checkpoint saved: {cp.task}"))
+    if cp.phase:
+        console.print(style.dim(f"   phase: {cp.phase}"))
+    console.print(
+        style.dim(f"   done: {len(cp.done)}  in_progress: {len(cp.in_progress)}  constraints: {len(cp.constraints)}")
+    )
+
+
+@checkpoint_app.command(name="load")
+def checkpoint_load_cmd(
+    task: Optional[str] = typer.Option(None, "--task", "-t", help="Named task (omit for default)."),
+) -> None:
+    """Print current checkpoint state as TOON."""
+    from relic.checkpoint import checkpoint_to_toon, load_checkpoint
+
+    cp = load_checkpoint(task)
+    if not cp:
+        console.print(style.warn("no active checkpoint — run `relic checkpoint save` to create one."))
+        raise SystemExit(1)
+    print(checkpoint_to_toon(cp))
+
+
+@checkpoint_app.command(name="close")
+def checkpoint_close_cmd(
+    task: Optional[str] = typer.Option(None, "--task", "-t", help="Named task (omit for default)."),
+) -> None:
+    """Close task: delete checkpoint and log one summary line.
+
+    Run this when a PR is merged or a task is abandoned. Keeps .knowledge/ clean.
+    """
+    from relic.checkpoint import close_checkpoint
+
+    existed = close_checkpoint(task)
+    if not existed:
+        console.print(style.warn("no active checkpoint to close."))
+        raise SystemExit(1)
+    console.print(style.success("checkpoint closed — task logged, checkpoint.toon deleted."))
+
+
+@checkpoint_app.command(name="list")
+def checkpoint_list_cmd() -> None:
+    """List all active checkpoints."""
+    from relic.checkpoint import list_checkpoints, load_checkpoint
+
+    active = list_checkpoints()
+    if not active:
+        console.print(style.dim("   no active checkpoints."))
+        return
+    console.print(style.header("checkpoints"))
+    console.print()
+    for name, path in active:
+        cp = load_checkpoint(None if "checkpoint.toon" == Path(path).name else Path(path).stem)
+        phase = cp.phase if cp else ""
+        done_count = len(cp.done) if cp else 0
+        console.print(f"   {style.BRAND} [bold]{name}[/bold]  {style.dim(phase)}")
+        console.print(style.dim(f"         done: {done_count}  path: {path}"))
+    console.print()
+
+
+@checkpoint_app.command(name="log")
+def checkpoint_log_cmd(
+    clear: bool = typer.Option(False, "--clear", help="Wipe the log."),
+) -> None:
+    """Show or clear the checkpoint history log."""
+    from relic.checkpoint import _LOG_FILE
+
+    if clear:
+        if _LOG_FILE.exists():
+            _LOG_FILE.unlink()
+            console.print(style.success("checkpoint log cleared."))
+        else:
+            console.print(style.dim("   log is already empty."))
+        return
+
+    if not _LOG_FILE.exists():
+        console.print(style.dim("   no closed tasks yet."))
+        return
+    print(_LOG_FILE.read_text(encoding="utf-8"))
+
+
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,

@@ -27,11 +27,11 @@ from relic.agent_config import RELIC_INSTRUCTIONS
 from relic.benchmark import _tokens
 from relic.mcp_server import list_tools
 
-# Hard caps. Phase 9 added impact/path shorthands to the decision tree,
-# raising the instruction baseline to ~854 tokens. Budget raised to 950
-# with breathing room; MCP budget unchanged (still 4 tools, ~551 tokens).
+# Hard caps. Phase 12 added relic_checkpoint + relic_session_start (2 new tools,
+# ~440 tokens combined). MCP budget raised from 600 → 1100 to accommodate 6 tools
+# while keeping per-tool cap generous. Instruction budget unchanged.
 INSTRUCTION_BUDGET = 950
-MCP_TOTAL_BUDGET = 600
+MCP_TOTAL_BUDGET = 1100
 
 
 class TestInstructionBudget:
@@ -71,4 +71,11 @@ class TestMcpBudget:
 
     def test_all_tools_present(self):
         names = {t.name for t in self._tools()}
-        assert names == {"relic_query", "relic_search", "relic_reindex", "relic_diff"}
+        assert names == {
+            "relic_query",
+            "relic_search",
+            "relic_reindex",
+            "relic_diff",
+            "relic_checkpoint",
+            "relic_session_start",
+        }

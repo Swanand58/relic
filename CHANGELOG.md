@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-05-19
+
+### Added
+
+- **Boot animation**: `relic init` and `relic --version` (on TTY) play a short chain-draw animation — two hexagons linked by a chain, closing into a loop, flashing, then settling into the brand mark with version and tagline.
+- **Index progress counter**: `relic index` and `relic init` show a live `done/total` file counter with the current filename while building the graph instead of a plain spinner.
+- **`relic stats` index age**: new `index_age` field shows how stale the on-disk graph is (e.g. "3m ago", "1h 20m ago").
+- **`relic checkpoint load --pretty`**: rich rendering for checkpoints — sections for done, in-progress (with ASCII progress bars), constraints, and next steps.
+- **`relic checkpoint list` empty-state hint**: when no checkpoints exist, prints `relic checkpoint save --name <task>` as a reminder.
+- **Annotations wrapping**: long annotation rules wrap at terminal width instead of overflowing.
+
+### Fixed
+
+- **Progress bar terminal corruption**: `BarColumn` left stray ANSI codes on wide terminals and rendered unfilled portion in red. Replaced with `MofNCompleteColumn` (e.g. `42/55`) — clean, no color issues.
+
 ## [0.9.1] - 2026-05-19
 
 ### Fixed

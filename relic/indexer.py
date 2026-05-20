@@ -53,6 +53,7 @@ import json
 import os
 import pickle
 import re
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 import networkx as nx
@@ -1168,21 +1169,29 @@ def _build_literal_index(G: nx.DiGraph) -> None:
     G.graph["string_literals"] = idx
 
 
-def build_graph(project_root: Path, subprojects: dict | None = None) -> tuple[nx.DiGraph, dict]:
+def build_graph(
+    project_root: Path,
+    subprojects: dict | None = None,
+    on_progress: "Callable[[int, int, str], None] | None" = None,
+) -> tuple[nx.DiGraph, dict]:
     """Build and return the full knowledge graph plus skip statistics.
 
     Walks the entire project tree and runs static analysis on all source files.
     If *subprojects* is provided, files are tagged with their subproject name.
+    on_progress(done, total, rel_path) is called after each file if provided.
     """
     G = nx.DiGraph()
     files, skip_stats = _collect_source_files(project_root, subprojects)
+    total = len(files)
 
-    for abs_path, subproject in files:
+    for i, (abs_path, subproject) in enumerate(files):
         rel = _posix_rel(abs_path, project_root)
         lang = _DOC_NAME_MAP.get(abs_path.name) or LANGUAGE_MAP.get(abs_path.suffix, "other")
         mtime = _safe_mtime(abs_path)
         data = _analyse_one_file(abs_path, rel, lang, project_root)
         _apply_file_data(G, rel, lang, subproject, mtime, data)
+        if on_progress:
+            on_progress(i + 1, total, rel)
 
     _resolve_cross_file_edges(G)
     _compute_communities(G)
@@ -1317,7 +1326,12 @@ def _load_subprojects(config_file: Path | None) -> dict:
     return {}
 
 
-def run_index(project_root: Path, knowledge_dir: Path, config_file: Path | None = None) -> tuple[nx.DiGraph, dict]:
+def run_index(
+    project_root: Path,
+    knowledge_dir: Path,
+    config_file: Path | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> tuple[nx.DiGraph, dict]:
     """Build the full graph from scratch and persist it.
 
     Cold-start path used by ``relic index`` and ``relic init``.  Writes both
@@ -1325,7 +1339,7 @@ def run_index(project_root: Path, knowledge_dir: Path, config_file: Path | None 
     calls can run incrementally.
     """
     subprojects = _load_subprojects(config_file)
-    G, skip_stats = build_graph(project_root, subprojects)
+    G, skip_stats = build_graph(project_root, subprojects, on_progress=on_progress)
     save_graph(G, knowledge_dir)
     save_mtimes(knowledge_dir, _mtimes_from_graph(G))
     return G, skip_stats

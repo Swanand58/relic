@@ -41,6 +41,25 @@ KNOWLEDGE_DIR = Path(".knowledge")
 PROJECT_ROOT = Path.cwd()
 
 
+def _run_index_with_progress(project_root: Path, knowledge_dir: Path, config: Path | None):
+    """Run full index with a live file-count progress indicator."""
+    from rich.progress import MofNCompleteColumn, Progress, SpinnerColumn, TextColumn
+
+    with Progress(
+        SpinnerColumn(spinner_name=style.SPINNER_NAME, style=style.PRIMARY),
+        MofNCompleteColumn(),
+        TextColumn(f"[{style.DIM}]{{task.fields[current]}}[/]"),
+        console=style.console,
+        transient=True,
+    ) as bar:
+        task = bar.add_task("", total=None, current="scanning…")
+
+        def on_progress(done: int, total: int, rel: str) -> None:
+            bar.update(task, completed=done, total=total, current=rel)
+
+        return run_index(project_root, knowledge_dir, config, on_progress=on_progress)
+
+
 def _load_subprojects() -> dict | None:
     """Return subprojects dict from relic.yaml, or None if the file is absent."""
     if not CONFIG_FILE.exists():
@@ -74,6 +93,8 @@ def project_init() -> None:
 
     from relic.indexer import LANGUAGE_MAP, MAX_FILE_BYTES, SKIP_DIRS
 
+    style.animate_boot(__version__)
+    console.print()
     console.print(style.header("init"))
     console.print()
 
@@ -98,9 +119,7 @@ def project_init() -> None:
 
     # Index
     config = CONFIG_FILE if CONFIG_FILE.exists() else None
-    with style.make_spinner("indexing codebase…") as spinner:
-        spinner.add_task("", total=None)
-        G, _skip = run_index(PROJECT_ROOT, KNOWLEDGE_DIR, config)
+    G, _skip = _run_index_with_progress(PROJECT_ROOT, KNOWLEDGE_DIR, config)
 
     file_count = sum(1 for _, d in G.nodes(data=True) if d.get("ntype") == "file")
     symbol_count = sum(1 for _, d in G.nodes(data=True) if d.get("ntype") == "symbol")
@@ -143,9 +162,7 @@ def index_cmd() -> None:
         pass
 
     config = CONFIG_FILE if CONFIG_FILE.exists() else None
-    with style.make_spinner("indexing codebase…") as spinner:
-        spinner.add_task("", total=None)
-        G, skip_stats = run_index(PROJECT_ROOT, KNOWLEDGE_DIR, config)
+    G, skip_stats = _run_index_with_progress(PROJECT_ROOT, KNOWLEDGE_DIR, config)
 
     file_count = sum(1 for _, d in G.nodes(data=True) if d.get("ntype") == "file")
     symbol_count = sum(1 for _, d in G.nodes(data=True) if d.get("ntype") == "symbol")
@@ -294,10 +311,24 @@ def stats_cmd() -> None:
         console.print(style.error(str(exc)))
         raise SystemExit(1)
 
+    import time as _time
+
     stats = compute_stats(G, KNOWLEDGE_DIR)
 
     console.print(style.header("stats"))
     console.print()
+
+    pkl_path = KNOWLEDGE_DIR / "index.pkl"
+    if pkl_path.exists():
+        age_s = int(_time.time() - pkl_path.stat().st_mtime)
+        if age_s < 60:
+            age_str = f"{age_s}s ago"
+        elif age_s < 3600:
+            age_str = f"{age_s // 60}m ago"
+        else:
+            age_str = f"{age_s // 3600}h {(age_s % 3600) // 60}m ago"
+        console.print(style.kv("index_age", age_str))
+
     console.print(style.kv("last_updated", stats["last_updated"]))
     console.print(style.kv("files", stats["files"]))
     console.print(style.kv("symbols", stats["symbols"]))
@@ -600,6 +631,7 @@ def checkpoint_save_cmd(
 @checkpoint_app.command(name="load")
 def checkpoint_load_cmd(
     task: Optional[str] = typer.Option(None, "--task", "-t", help="Named task (omit for default)."),
+    pretty: bool = typer.Option(False, "--pretty", help="Render as rich table instead of TOON."),
 ) -> None:
     """Print current checkpoint state as TOON."""
     from relic.checkpoint import checkpoint_to_toon, load_checkpoint
@@ -608,7 +640,40 @@ def checkpoint_load_cmd(
     if not cp:
         console.print(style.warn("no active checkpoint — run `relic checkpoint save` to create one."))
         raise SystemExit(1)
-    print(checkpoint_to_toon(cp))
+    if not pretty:
+        print(checkpoint_to_toon(cp))
+        return
+
+    console.print(style.header("checkpoint"))
+    console.print()
+    console.print(style.kv("task", cp.task))
+    if cp.phase:
+        console.print(style.kv("phase", cp.phase))
+    console.print(style.kv("updated", cp.updated))
+    console.print(style.kv("sessions", cp.sessions))
+    if cp.done:
+        console.print()
+        console.print(style.dim(f"   done ({len(cp.done)}):"))
+        for file, note in cp.done:
+            console.print(f"   {style.ARROW}  [bold]{file}[/bold]  {style.dim(note)}")
+    if cp.in_progress:
+        console.print()
+        console.print(style.dim(f"   in progress ({len(cp.in_progress)}):"))
+        for file, note, pct in cp.in_progress:
+            bar = "█" * (pct // 10) + "░" * (10 - pct // 10)
+            console.print(f"   {style.ARROW}  [bold]{file}[/bold]  {style.dim(note)}")
+            console.print(f"   {'':13}[{style.SECONDARY}]{bar}[/] {style.dim(f'{pct}%')}")
+    if cp.constraints:
+        console.print()
+        console.print(style.dim(f"   constraints ({len(cp.constraints)}):"))
+        for file, note in cp.constraints:
+            console.print(f"   {style.ARROW}  [bold]{file}[/bold]  {style.dim(note)}")
+    if cp.next_steps:
+        console.print()
+        console.print(style.dim(f"   next steps ({len(cp.next_steps)}):"))
+        for file, note in cp.next_steps:
+            console.print(f"   {style.ARROW}  [bold]{file}[/bold]  {style.dim(note)}")
+    console.print()
 
 
 @checkpoint_app.command(name="close")
@@ -636,6 +701,7 @@ def checkpoint_list_cmd() -> None:
     active = list_checkpoints()
     if not active:
         console.print(style.dim("   no active checkpoints."))
+        console.print(style.dim(f"   {style.ARROW}  relic checkpoint save --name <task>"))
         return
     console.print(style.header("checkpoints"))
     console.print()
@@ -704,10 +770,15 @@ def annotations_cmd(
         return
     console.print(style.header("annotations"))
     console.print()
+    import textwrap
+
+    indent = " " * 15
+    wrap_width = max(40, (console.width or 80) - 15)
     for e in entries:
         scope_color = "green" if e["scope"] == "permanent" else style.DIM
         console.print(f"   [{scope_color}]{e['scope']:<10}[/]  [bold]{e['file']}[/bold]")
-        console.print(f"   {' ' * 10}  {style.dim(e['rule'])}")
+        wrapped = textwrap.fill(e["rule"], width=wrap_width, subsequent_indent=indent)
+        console.print(f"   {' ' * 10}  {style.dim(wrapped)}")
         console.print(f"   {' ' * 10}  {style.dim('added: ' + e['added'])}")
         console.print()
 
@@ -734,7 +805,10 @@ def main(
 ) -> None:
     """Relic — build and query a static knowledge graph for AI coding agents."""
     if version:
-        console.print(style.banner(__version__))
+        if sys.stdout.isatty():
+            style.animate_boot(__version__)
+        else:
+            console.print(style.banner(__version__))
         return
 
     if init is not None:

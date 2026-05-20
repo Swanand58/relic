@@ -132,11 +132,11 @@ def banner(version: str, tagline: str = "codebase knowledge graph") -> str:
     d = DIM
     f = FG
     return (
-        f"\n  [bold {p}]{MARK}[/][{d}]──[/][{d}]{MARK_HOLLOW}[/]    "
-        f"[bold {f}]relic[/]  [{d}]{version}[/]\n"
+        f"\n  [bold {p}]{MARK}[/][{d}]──[/][{d}]{MARK_HOLLOW}[/]\n"
         f"  [{d}]│[/]  [{d}]│[/]    "
+        f"[bold {f}]relic[/]  [{d}]{version}[/]\n"
+        f"  [{d}]{MARK_HOLLOW}[/][{d}]──[/][bold {p}]{MARK}[/]    "
         f"[{d}]{tagline}[/]\n"
-        f"  [{d}]{MARK_HOLLOW}[/][{d}]──[/][bold {p}]{MARK}[/]\n"
     )
 
 
@@ -161,6 +161,65 @@ def make_table(title: str | None = None, *, caption: str | None = None) -> Table
         pad_edge=False,
         padding=(0, 2),
     )
+
+
+# ---------------------------------------------------------------------------
+# Boot animation — chain draws itself into a loop, flashes, settles.
+# ---------------------------------------------------------------------------
+
+
+def animate_boot(version: str) -> None:
+    """Chain-draws itself into a loop, flashes, then settles into the brand mark."""
+    import sys
+    import time
+
+    from rich.live import Live
+
+    if not sys.stdout.isatty():
+        return
+
+    p = PRIMARY
+    d = DIM
+    fc = FG
+    H = MARK_HOLLOW
+    M = MARK
+
+    ver_sfx = f"    [bold {fc}]relic[/]  [{d}]{version}[/]" if version else ""
+    tag_sfx = f"    [{d}]codebase knowledge graph[/]" if version else ""
+
+    def mk(l1: str, l2: str, l3: str) -> str:
+        return f"{l1}\n{l2}\n{l3}"
+
+    frames: list[tuple[str, int]] = [
+        (mk("", "", ""), 60),
+        (mk(f"  [{d}]{H}[/]", "", ""), 110),
+        (mk(f"  [{d}]{H}─[/]", "", ""), 90),
+        (mk(f"  [{d}]{H}──[/]", "", ""), 90),
+        (mk(f"  [{d}]{H}──{H}[/]", "", ""), 130),
+        (mk(f"  [{d}]{H}──{H}[/]", f"     [{d}]│[/]", ""), 130),
+        (mk(f"  [{d}]{H}──{H}[/]", f"     [{d}]│[/]", f"     [{d}]{H}[/]"), 130),
+        (mk(f"  [{d}]{H}──{H}[/]", f"     [{d}]│[/]", f"    [{d}]─{H}[/]"), 90),
+        (mk(f"  [{d}]{H}──{H}[/]", f"     [{d}]│[/]", f"   [{d}]──{H}[/]"), 90),
+        (mk(f"  [{d}]{H}──{H}[/]", f"     [{d}]│[/]", f"  [{d}]{H}──{H}[/]"), 130),
+        (mk(f"  [{d}]{H}──{H}[/]", f"  [{d}]│  │[/]", f"  [{d}]{H}──{H}[/]"), 200),
+        # flash — circuit closed
+        (mk(f"  [bold {p}]{M}──{M}[/]", f"  [{d}]│  │[/]", f"  [bold {p}]{M}──{M}[/]"), 260),
+        # settle into brand mark — version on middle line, tagline on bottom
+        (
+            mk(
+                f"  [bold {p}]{M}[/][{d}]──{H}[/]",
+                f"  [{d}]│  │[/]{ver_sfx}",
+                f"  [{d}]{H}──[/][bold {p}]{M}[/]{tag_sfx}",
+            ),
+            0,
+        ),
+    ]
+
+    with Live("", console=console, transient=False, refresh_per_second=60) as live:
+        for content, delay in frames:
+            live.update(content)
+            if delay:
+                time.sleep(delay / 1000)
 
 
 # ---------------------------------------------------------------------------

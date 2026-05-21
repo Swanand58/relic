@@ -293,7 +293,7 @@ def render_audit(audit: dict, console) -> None:
             key_width=kw,
         )
     )
-    console.print(f"   {' ' * kw}[{style.DIM}]4 tools, every turn[/]")
+    console.print(f"   {' ' * kw}[{style.DIM}]7 tools, every turn[/]")
 
     console.print(f"   [{style.DIM}]{'─' * (kw + 14)}[/]")
     console.print(

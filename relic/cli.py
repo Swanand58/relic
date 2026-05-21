@@ -358,7 +358,7 @@ def coverage_cmd(
 def mcp_cmd() -> None:
     """Start the relic MCP server (stdio transport).
 
-    Exposes four tools: relic_query, relic_search, relic_reindex, relic_diff.
+    Exposes seven tools: relic_session_start, relic_query, relic_search, relic_reindex, relic_diff, relic_checkpoint, relic_annotate.
     Every response is prefixed with an `index{...}` freshness header so agents
     know when to call relic_reindex without a separate stats roundtrip.
     Works with any MCP-compatible agent (Claude Code, Cursor, Copilot, Codex).

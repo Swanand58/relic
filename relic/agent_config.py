@@ -369,7 +369,9 @@ def init_agent(agent_key: str, project_root: Path) -> None:
         mcp_action = _write_mcp_config(agent_key, project_root)
         config_path = project_root / agent["mcp_config"]
         console.print(f"[green]✓[/green] [bold]{agent['name']} MCP[/bold] — {mcp_action} [dim]{config_path}[/dim]")
-        console.print("[dim]tools: relic_session_start, relic_query, relic_search, relic_reindex, relic_diff, relic_checkpoint, relic_annotate[/dim]")
+        console.print(
+            "[dim]tools: relic_session_start, relic_query, relic_search, relic_reindex, relic_diff, relic_checkpoint, relic_annotate[/dim]"
+        )
 
     if agent_key == "claude":
         _strip_stale_claude_hooks(project_root)

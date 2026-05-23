@@ -1,10 +1,13 @@
 """MCP server — exposes relic knowledge graph as native tools for coding agents.
 
-Four tools:
-  relic_query   — dependency context for a file or symbol (call before editing)
-  relic_search  — search symbols/files across the graph by name
-  relic_reindex — incremental rebuild after writing files
-  relic_diff    — what changed since last index (new/deleted/changed files)
+Seven tools:
+  relic_session_start — restore task context at session start (call first, every time)
+  relic_query         — dependency context for a file or symbol (call before editing)
+  relic_search        — search symbols/files across the graph by name
+  relic_reindex       — incremental rebuild after writing files
+  relic_diff          — what changed since last index (new/deleted/changed files)
+  relic_checkpoint    — save/load/close task state across sessions and compactions
+  relic_annotate      — attach a constraint or note to a file path
 
 Every response is prefixed with an `index{age_s,stale,files_changed}` header
 so agents always know whether to call `relic_reindex` — there is no separate

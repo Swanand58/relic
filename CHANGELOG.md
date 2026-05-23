@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-05-23
+
+### Added
+
+- **`relic_annotate action=delete`**: agents can now remove a specific annotation by (file, rule) without touching others.
+- **Annotations in session_start**: `relic_session_start` now returns the full annotations block inline so agents regain constraint context after compaction without an extra tool call.
+
+### Fixed
+
+- **MCP tool count**: docstring, README, and audit output now correctly say "7 tools" (was "4 tools") — `relic_session_start`, `relic_checkpoint`, and `relic_annotate` were omitted.
+- **Checkpoint sessions counter**: sessions incremented on load instead of save, causing the counter to stay at 1 across multiple saves. Now correctly increments on each `save` call.
+- **Annotation path mismatch**: annotations saved with a `./` prefix (e.g. `./relic/cli.py`) were not matched against graph paths (`relic/cli.py`). `_norm()` now strips leading `./` and `/`.
+- **MCP checkpoint schema**: `done`, `in_progress`, `constraints`, and `next_steps` items had no explicit properties — agents guessed field names and produced garbage like `| medium | medium`. Full item schemas added.
+- **Empty `checkpoints/` directory**: `_checkpoint_path()` was calling `mkdir` eagerly on reads, creating the directory even when no named checkpoint existed. `mkdir` now only runs in `_write()`.
+- **`task_name` as routing key**: passing only `task_name` (without `task`) now routes to the correct named checkpoint file instead of always writing the default `checkpoint.toon`.
+
 ## [0.9.2] - 2026-05-19
 
 ### Added

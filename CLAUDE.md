@@ -8,17 +8,24 @@ manual file reads.
 
 ### Rules
 
+- MUST call `relic_session_start` at the start of every new conversation.
 - MUST call `relic_query <path>` before edits when ANY of:
     (a) the file has > 5 callers (check `imported_by` count in TOON output), OR
     (b) the file is > 1,500 tokens (~6 KB) on disk — `cost{focus_file_tokens}` tells you, OR
     (c) you have not loaded the file this session and the task is non-trivial.
-- MUST call `relic_reindex` whenever the response header reports `stale=true`, or after you create, delete, or move files. Reindex is incremental and sub-second.
+- MUST call `relic_reindex` whenever the response header reports `stale=true`, or after you create, delete, or move files.
+- MUST call `relic_checkpoint close` when a PR is merged or task is abandoned.
+- MUST call `relic_checkpoint save task=<name>` after completing each file in `in_progress` — do not wait until session end.
 - SHOULD call `relic_query <symbol>` before introducing a new import or call site for a symbol whose definition you have not seen.
 - SHOULD call `relic_search <name>` instead of grep / file listings when you do not know where something lives.
+- SHOULD call `relic_annotate` when you re-read a section twice to understand it — that confusion is the signal. Use `permanent=true` for codebase invariants.
 - SKIP `relic_query` for small, isolated files (< 200 tokens, 0 callers) you would read in full anyway.
-- DO NOT call any "stats" tool — every response carries `index{age_s,stale,files_changed}` and `cost{response_tokens,focus_file_tokens}` headers. No separate freshness check needed.
+- DO NOT call any "stats" tool — every response carries `index{age_s,stale,files_changed}` and `cost{response_tokens,focus_file_tokens}` headers.
 
 ### Decision tree
+
+Starting a new conversation or resuming after context compaction
+    → `relic_session_start`.
 
 About to edit a file you have not loaded this session
     → `relic_query <path>` first, then read only the symbols you actually need.
@@ -40,12 +47,16 @@ Need the shortest link between two files or symbols
 Response header says `stale=true`, or you just created / deleted / moved a file
     → `relic_reindex`. (No need to call this proactively if `stale=false`.)
 
+You re-read a section twice to understand it
+    → `relic_annotate file=<path> rule=<text>` — that confusion is the signal.
+    Use `permanent=true` for codebase invariants (frozen signatures, intentional quirks).
+
 ### Example call
 
 Try this on a real file in this project to see the output format:
 
 ```
-relic_query tests/test_phase8.py
+relic_query relic/cli.py
 ```
 
 ### Reading TOON output
@@ -77,7 +88,7 @@ TOON tables declare column names once, then list values row-by-row.
 ### CLI (if MCP unavailable)
 
 ```bash
-relic query tests/test_phase8.py
+relic query relic/cli.py
 relic search PaymentProcessor
 relic impact PaymentProcessor
 relic index

@@ -43,10 +43,10 @@ manual file reads.
     (c) you have not loaded the file this session and the task is non-trivial.
 - MUST call `relic_reindex` whenever the response header reports `stale=true`, or after you create, delete, or move files.
 - MUST call `relic_checkpoint close` when a PR is merged or task is abandoned.
-- SHOULD call `relic_checkpoint save` before ending a session or when context approaches limits.
+- MUST call `relic_checkpoint save task=<name>` after completing each file in `in_progress` — do not wait until session end.
 - SHOULD call `relic_query <symbol>` before introducing a new import or call site for a symbol whose definition you have not seen.
 - SHOULD call `relic_search <name>` instead of grep / file listings when you do not know where something lives.
-- SHOULD call `relic_annotate file=<path> rule=<text> [permanent=true]` for non-obvious constraints — surfaces in every future relic_query for that file.
+- SHOULD call `relic_annotate` when you re-read a section twice to understand it — that confusion is the signal. Use `permanent=true` for codebase invariants.
 - SKIP `relic_query` for small, isolated files (< 200 tokens, 0 callers) you would read in full anyway.
 - DO NOT call any "stats" tool — every response carries `index{age_s,stale,files_changed}` and `cost{response_tokens,focus_file_tokens}` headers.
 
@@ -75,8 +75,9 @@ Need the shortest link between two files or symbols
 Response header says `stale=true`, or you just created / deleted / moved a file
     → `relic_reindex`. (No need to call this proactively if `stale=false`.)
 
-Discovered a non-obvious constraint (frozen signature, intentional quirk)
-    → `relic_annotate file=<path> rule=<text> permanent=true`.
+You re-read a section twice to understand it
+    → `relic_annotate file=<path> rule=<text>` — that confusion is the signal.
+    Use `permanent=true` for codebase invariants (frozen signatures, intentional quirks).
 
 ### Example call
 

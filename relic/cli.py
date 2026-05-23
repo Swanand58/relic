@@ -714,21 +714,38 @@ def checkpoint_close_cmd(
 @checkpoint_app.command(name="list")
 def checkpoint_list_cmd() -> None:
     """List all active checkpoints."""
-    from relic.checkpoint import list_checkpoints, load_checkpoint
+    import time as _time
+
+    from relic.checkpoint import list_checkpoints
 
     active = list_checkpoints()
     if not active:
         console.print(style.dim("   no active checkpoints."))
-        console.print(style.dim(f"   {style.ARROW}  relic checkpoint save --name <task>"))
+        console.print(style.dim(f"   {style.ARROW}  relic checkpoint save --task <name>"))
         return
     console.print(style.header("checkpoints"))
     console.print()
-    for name, path in active:
-        cp = load_checkpoint(None if "checkpoint.toon" == Path(path).name else Path(path).stem)
+    for name, path, cp in active:
         phase = cp.phase if cp else ""
         done_count = len(cp.done) if cp else 0
-        console.print(f"   {style.MARK} [bold]{name}[/bold]  {style.dim(phase)}")
-        console.print(style.dim(f"         done: {done_count}  path: {path}"))
+        sessions = cp.sessions if cp else 0
+        age_str = ""
+        if cp and cp.updated:
+            try:
+                from datetime import datetime
+
+                updated_dt = datetime.fromisoformat(cp.updated)
+                age_s = int(_time.time() - updated_dt.timestamp())
+                if age_s < 60:
+                    age_str = f"{age_s}s ago"
+                elif age_s < 3600:
+                    age_str = f"{age_s // 60}m ago"
+                else:
+                    age_str = f"{age_s // 3600}h {(age_s % 3600) // 60}m ago"
+            except ValueError:
+                pass
+        console.print(f"   {style.MARK} [bold]{name}[/bold]  {style.dim(phase)}  {style.dim(age_str)}")
+        console.print(style.dim(f"         done: {done_count}  sessions: {sessions}  {path}"))
     console.print()
 
 

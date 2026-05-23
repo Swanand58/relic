@@ -154,7 +154,9 @@ def save_checkpoint(
     # task_name doubles as routing key when task is not set — one param, one concept
     routing_key = task or task_name or None
     path = _checkpoint_path(routing_key)
-    cp = _read(path) or Checkpoint(task=routing_key or "unnamed")
+    existing = _read(path)
+    is_new = existing is None
+    cp = existing or Checkpoint(task=routing_key or "unnamed")
 
     if task_name:
         cp.task = task_name
@@ -190,7 +192,7 @@ def save_checkpoint(
     if next_steps is not None:
         cp.next_steps = [(e.get("task", ""), e.get("priority", "medium")) for e in next_steps]
 
-    cp.sessions = cp.sessions + (1 if not _read(path) else 0)
+    cp.sessions = cp.sessions + (0 if is_new else 1)
     cp.updated = datetime.now(timezone.utc).isoformat(timespec="seconds")
     _write(cp, path)
     return cp
@@ -229,15 +231,16 @@ def close_checkpoint(task: str | None = None) -> bool:
     return True
 
 
-def list_checkpoints() -> list[tuple[str, str]]:
-    """Return list of (name, path_str) for all active checkpoints."""
-    result: list[tuple[str, str]] = []
+def list_checkpoints() -> list[tuple[str, str, Checkpoint | None]]:
+    """Return list of (name, path_str, checkpoint) for all active checkpoints."""
+    result: list[tuple[str, str, Checkpoint | None]] = []
     if _DEFAULT_FILE.exists():
         cp = _read(_DEFAULT_FILE)
-        result.append((cp.task if cp else "unnamed", str(_DEFAULT_FILE)))
+        result.append((cp.task if cp else "unnamed", str(_DEFAULT_FILE), cp))
     if _CHECKPOINTS_DIR.exists():
         for f in sorted(_CHECKPOINTS_DIR.glob("*.toon")):
-            result.append((f.stem, str(f)))
+            cp = _read(f)
+            result.append((f.stem, str(f), cp))
     return result
 
 

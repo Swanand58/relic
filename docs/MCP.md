@@ -287,7 +287,7 @@ cost{response_tokens,focus_file_tokens}: 180,0
 session_start: no active checkpoint
 ```
 
-Or, if a checkpoint exists:
+Or, if a checkpoint and annotations exist:
 
 ```
 index{age_s,stale,files_changed}: 12,false,0
@@ -301,21 +301,24 @@ done[2]{file,note}:
   src/auth/oauth.py,refresh flow implemented
   tests/test_oauth.py,unit tests passing
 
-in_progress[1]{file,note,pct}:
-  src/auth/middleware.py,attach refresh token to every request,60
+in_progress[1]{file,focus,line}:
+  src/auth/middleware.py,attach refresh token to every request,0
 
-constraints[1]{file,note}:
+constraints[1]{file,rule}:
   src/auth/oauth.py,token TTL is 15 min — do not extend without security review
 
-next_steps[2]{file,note}:
-  src/api/views.py,wire middleware into view layer
-  tests/test_integration.py,add integration test for token expiry path
+next_steps[2]{task,priority}:
+  wire middleware into view layer,high
+  add integration test for token expiry path,medium
+
+annotations[1]{file,scope,rule,added}:
+  src/auth/oauth.py,permanent,token TTL is 15 min — do not extend without security review,2026-05-19
 ```
 
 **Notes:**
 - ~180 tokens when no checkpoint, ~450 tokens when one exists — far cheaper than
   re-reading files or context to rediscover task state.
-- `sessions` increments each time the checkpoint is loaded, tracking how many
+- `sessions` increments each time the checkpoint is saved, tracking how many
   conversations have touched this task.
 
 ---
@@ -381,12 +384,20 @@ otherwise re-learn the hard way.
 | `file` | string | yes | — | Relative file path to annotate |
 | `rule` | string | yes | — | The constraint or note text |
 | `permanent` | boolean | no | `false` | `true` = codebase invariant, survives checkpoint close. `false` = task-scoped, cleaned up on `relic_checkpoint close`. |
+| `action` | string | no | `add` | `add` = attach annotation. `delete` = remove annotation matching (file, rule). |
 
-**Output:**
+**Output (add):**
 
 ```
 annotated: src/auth/oauth.py
 scope: permanent
+rule: token TTL is 15 min — do not extend without security review
+```
+
+**Output (delete):**
+
+```
+deleted annotation: src/auth/oauth.py
 rule: token TTL is 15 min — do not extend without security review
 ```
 

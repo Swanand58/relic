@@ -270,7 +270,7 @@ Shows three numbers: the instructions block written to `CLAUDE.md` / `.cursorrul
 ```
 ⬢  audit
    instructions block     ~651 tokens   CLAUDE.md / .cursorrules / AGENTS.md
-   mcp tool schemas       ~365 tokens   4 tools, every turn
+   mcp tool schemas       ~365 tokens   7 tools, every turn
    ─────────────────────────────────
    baseline tax / turn  ~1,016 tokens
 

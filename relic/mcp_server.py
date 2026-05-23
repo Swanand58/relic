@@ -320,19 +320,10 @@ async def list_tools() -> list[Tool]:
                     "action": {"type": "string", "enum": ["save", "load", "close", "list"]},
                     "task": {
                         "type": "string",
-                        "description": (
-                            "Named task key — routes to checkpoints/NAME.toon "
-                            "and sets display name. Omit for single default checkpoint."
-                        ),
+                        "description": "Named task key — omit for single default checkpoint.",
                     },
-                    "task_name": {
-                        "type": "string",
-                        "description": "Alias for task — prefer task.",
-                    },
-                    "phase": {
-                        "type": "string",
-                        "description": "Current phase (e.g. 'planning', 'implementing', 'done').",
-                    },
+                    "task_name": {"type": "string", "description": "Alias for task."},
+                    "phase": {"type": "string"},
                     "done": {
                         "type": "array",
                         "items": {
@@ -401,16 +392,21 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="relic_annotate",
             description=(
-                "Attach a constraint or note to a file — surfaces in every future relic_query "
-                "for that file. Use permanent=true for codebase invariants (survive task close); "
-                "default is task-scoped (removed on relic_checkpoint close). "
-                "Examples: frozen signatures, intentional quirks, known gotchas."
+                "Attach or delete a per-file constraint — surfaces in every future relic_query. "
+                "action=add (default): attach rule. action=delete: remove exact rule. "
+                "permanent=true: survives checkpoint close (codebase invariants). "
+                "Trigger: when you re-read a section twice to understand it — annotate why."
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
                     "file": {"type": "string", "description": "File path (relative to project root)."},
-                    "rule": {"type": "string", "description": "Constraint or note to attach."},
+                    "rule": {"type": "string", "description": "Constraint or note to attach or delete."},
+                    "action": {
+                        "type": "string",
+                        "enum": ["add", "delete"],
+                        "description": "add (default) or delete.",
+                    },
                     "permanent": {"type": "boolean", "description": "Survive checkpoint close (default false)."},
                 },
                 "required": ["file", "rule"],
@@ -743,10 +739,19 @@ def _handle_checkpoint(args: dict) -> list[TextContent]:
 def _handle_annotate(args: dict) -> list[TextContent]:
     file = args.get("file", "").strip()
     rule = args.get("rule", "").strip()
+    action = args.get("action", "add").strip()
     permanent = bool(args.get("permanent", False))
 
     if not file or not rule:
         return _wrap("Error: file and rule are required.", call_type="query")
+
+    if action == "delete":
+        from relic.annotations import delete_annotation
+
+        removed = delete_annotation(file, rule)
+        if removed:
+            return _wrap(f"deleted annotation: {file}\nrule: {rule}", call_type="query")
+        return _wrap(f"not found: no annotation matching file={file} rule={rule}", call_type="query")
 
     from relic.annotations import add_annotation
 
@@ -756,23 +761,37 @@ def _handle_annotate(args: dict) -> list[TextContent]:
 
 
 def _handle_session_start(args: dict) -> list[TextContent]:
+    import time as _time
+    from datetime import datetime
+
     task = args.get("task") or None
     cp = load_checkpoint(task)
     if not cp:
         body = (
-            "no active checkpoint — starting fresh session.\ncall relic_checkpoint save to begin tracking task state."
+            "no active checkpoint — starting fresh session.\n"
+            "tip: relic_checkpoint save task=<name> to begin tracking state."
         )
     else:
         body = checkpoint_to_toon(cp)
+        if cp.updated:
+            try:
+                updated_dt = datetime.fromisoformat(cp.updated)
+                age_s = int(_time.time() - updated_dt.timestamp())
+                if age_s > 7200:
+                    h = age_s // 3600
+                    m = (age_s % 3600) // 60
+                    body += f"\n\nWARNING: checkpoint is {h}h {m}m old — verify next_steps still reflect current state."
+            except ValueError:
+                pass
 
     from relic.annotations import list_annotations
 
     anns = list_annotations()
     if anns:
-        files = sorted({a["file"] for a in anns})
-        ann_line = f"\nannotations[{len(anns)}] on {len(files)} file(s): {', '.join(files)}"
-        ann_line += "\n  → call relic_query <file> to see rules for each file"
-        body += ann_line
+        lines = [f"\nannotations[{len(anns)}]{{file,scope,rule}}:"]
+        for a in anns:
+            lines.append(f"  {a['file']},{a['scope']},{a['rule']}")
+        body += "\n".join(lines)
 
     return _wrap(body, call_type="query")
 

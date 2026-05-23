@@ -85,6 +85,17 @@ def get_annotations(file: str) -> list[dict]:
     return [e for e in _load_raw() if _norm(e["file"]) == file]
 
 
+def delete_annotation(file: str, rule: str) -> bool:
+    """Delete a specific annotation by (file, rule). Returns True if found and removed."""
+    file = _norm(file)
+    entries = _load_raw()
+    kept = [e for e in entries if not (_norm(e["file"]) == file and e["rule"] == rule)]
+    if len(kept) == len(entries):
+        return False
+    _save_raw(kept)
+    return True
+
+
 def delete_task_annotations() -> int:
     """Remove all task-scoped annotations. Called by checkpoint close. Returns count removed."""
     entries = _load_raw()

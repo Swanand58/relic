@@ -318,13 +318,70 @@ async def list_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["save", "load", "close", "list"]},
-                    "task": {"type": "string"},
-                    "task_name": {"type": "string"},
-                    "phase": {"type": "string"},
-                    "done": {"type": "array", "items": {"type": "object"}},
-                    "in_progress": {"type": "array", "items": {"type": "object"}},
-                    "constraints": {"type": "array", "items": {"type": "object"}},
-                    "next_steps": {"type": "array", "items": {"type": "object"}},
+                    "task": {
+                        "type": "string",
+                        "description": (
+                            "Named task key — routes to checkpoints/NAME.toon "
+                            "and sets display name. Omit for single default checkpoint."
+                        ),
+                    },
+                    "task_name": {
+                        "type": "string",
+                        "description": "Alias for task — prefer task.",
+                    },
+                    "phase": {
+                        "type": "string",
+                        "description": "Current phase (e.g. 'planning', 'implementing', 'done').",
+                    },
+                    "done": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string", "description": "relative file path"},
+                                "note": {"type": "string", "description": "one-line summary of what changed"},
+                            },
+                            "required": ["file", "note"],
+                        },
+                    },
+                    "in_progress": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string", "description": "relative file path"},
+                                "focus": {"type": "string", "description": "what you are doing in this file"},
+                                "line": {"type": "integer", "description": "approximate line number of current edit"},
+                            },
+                            "required": ["file", "focus"],
+                        },
+                    },
+                    "constraints": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string", "description": "relative file path"},
+                                "rule": {"type": "string", "description": "constraint or invariant to remember"},
+                            },
+                            "required": ["file", "rule"],
+                        },
+                    },
+                    "next_steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "task": {"type": "string", "description": "description of the next action to take"},
+                                "priority": {
+                                    "type": "string",
+                                    "enum": ["high", "medium", "low"],
+                                    "description": "how urgent this step is",
+                                },
+                            },
+                            "required": ["task", "priority"],
+                        },
+                    },
                 },
                 "required": ["action"],
             },
@@ -707,6 +764,16 @@ def _handle_session_start(args: dict) -> list[TextContent]:
         )
     else:
         body = checkpoint_to_toon(cp)
+
+    from relic.annotations import list_annotations
+
+    anns = list_annotations()
+    if anns:
+        files = sorted({a["file"] for a in anns})
+        ann_line = f"\nannotations[{len(anns)}] on {len(files)} file(s): {', '.join(files)}"
+        ann_line += "\n  → call relic_query <file> to see rules for each file"
+        body += ann_line
+
     return _wrap(body, call_type="query")
 
 

@@ -32,7 +32,7 @@ from relic.toon import subgraph_to_toon
 
 # Healthy ranges for relic's own tax. Tuned so a typical agent has at
 # least 80 % of its system-prompt budget left after relic registers.
-TAX_HEALTHY = 2100  # ✓ green  (raised from 1800 — Phase 12b added relic_annotate + new CLAUDE.md rules)
+TAX_HEALTHY = 2250  # ✓ green  (raised from 2100 — checkpoint item schemas added to fix agent field guessing)
 TAX_WARN = 2800  # ⚠ yellow above this
 # Above TAX_WARN → ✗ red. Means relic is contributing meaningfully to the
 # kind of overhead the article called out — time to trim.

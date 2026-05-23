@@ -57,7 +57,6 @@ def _clean(s: str) -> str:
 
 def _checkpoint_path(task: str | None) -> Path:
     if task:
-        _CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
         return _CHECKPOINTS_DIR / f"{_clean(task)}.toon"
     return _DEFAULT_FILE
 
@@ -152,8 +151,10 @@ def save_checkpoint(
     task_name: str | None = None,
 ) -> Checkpoint:
     """Merge delta into existing checkpoint (or create new). Returns updated checkpoint."""
-    path = _checkpoint_path(task)
-    cp = _read(path) or Checkpoint(task=task_name or task or "unnamed")
+    # task_name doubles as routing key when task is not set — one param, one concept
+    routing_key = task or task_name or None
+    path = _checkpoint_path(routing_key)
+    cp = _read(path) or Checkpoint(task=routing_key or "unnamed")
 
     if task_name:
         cp.task = task_name

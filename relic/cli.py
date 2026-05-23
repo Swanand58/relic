@@ -299,7 +299,9 @@ def search_cmd(
 
 
 @app.command(name="stats")
-def stats_cmd() -> None:
+def stats_cmd(
+    json_out: bool = typer.Option(False, "--json", help="Output stats as JSON (for scripting)."),
+) -> None:
     """Print health metrics for the knowledge graph.
 
     Human-facing report.  Agents read freshness from the per-response
@@ -311,16 +313,31 @@ def stats_cmd() -> None:
         console.print(style.error(str(exc)))
         raise SystemExit(1)
 
+    import json
     import time as _time
 
     stats = compute_stats(G, KNOWLEDGE_DIR)
 
+    pkl_path = KNOWLEDGE_DIR / "index.pkl"
+    age_s = int(_time.time() - pkl_path.stat().st_mtime) if pkl_path.exists() else None
+
+    if json_out:
+        out = {
+            "last_updated": stats["last_updated"],
+            "files": stats["files"],
+            "symbols": stats["symbols"],
+            "edges": stats["edges"],
+            "edges_by_type": stats["edges_by_type"],
+            "subprojects": stats["subprojects"],
+            "index_age_s": age_s,
+        }
+        print(json.dumps(out))
+        return
+
     console.print(style.header("stats"))
     console.print()
 
-    pkl_path = KNOWLEDGE_DIR / "index.pkl"
-    if pkl_path.exists():
-        age_s = int(_time.time() - pkl_path.stat().st_mtime)
+    if age_s is not None:
         if age_s < 60:
             age_str = f"{age_s}s ago"
         elif age_s < 3600:

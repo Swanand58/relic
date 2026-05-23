@@ -321,10 +321,55 @@ async def list_tools() -> list[Tool]:
                     "task": {"type": "string"},
                     "task_name": {"type": "string"},
                     "phase": {"type": "string"},
-                    "done": {"type": "array", "items": {"type": "object"}},
-                    "in_progress": {"type": "array", "items": {"type": "object"}},
-                    "constraints": {"type": "array", "items": {"type": "object"}},
-                    "next_steps": {"type": "array", "items": {"type": "object"}},
+                    "done": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string", "description": "relative file path"},
+                                "note": {"type": "string", "description": "one-line summary of what changed"},
+                            },
+                            "required": ["file", "note"],
+                        },
+                    },
+                    "in_progress": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string", "description": "relative file path"},
+                                "focus": {"type": "string", "description": "what you are doing in this file"},
+                                "line": {"type": "integer", "description": "approximate line number of current edit"},
+                            },
+                            "required": ["file", "focus"],
+                        },
+                    },
+                    "constraints": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file": {"type": "string", "description": "relative file path"},
+                                "rule": {"type": "string", "description": "constraint or invariant to remember"},
+                            },
+                            "required": ["file", "rule"],
+                        },
+                    },
+                    "next_steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "task": {"type": "string", "description": "description of the next action to take"},
+                                "priority": {
+                                    "type": "string",
+                                    "enum": ["high", "medium", "low"],
+                                    "description": "how urgent this step is",
+                                },
+                            },
+                            "required": ["task", "priority"],
+                        },
+                    },
                 },
                 "required": ["action"],
             },

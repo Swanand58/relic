@@ -76,13 +76,15 @@ jobs:
 
           echo "version bumped: $VERSION_CHANGED"
 
-          CHANGELOG_CHANGED=$(git diff "$BASE" "$HEAD" -- CHANGELOG.md || true)
-          if [ -z "$CHANGELOG_CHANGED" ]; then
-            echo "::error file=CHANGELOG.md::Version was bumped in pyproject.toml but CHANGELOG.md was not updated. Add an entry under [Unreleased] before releasing."
+          # Extract the new version string and check it has an entry in CHANGELOG
+          # at HEAD — accepts entries added in a prior merged PR, not just this diff.
+          NEW_VER=$(echo "$VERSION_CHANGED" | sed 's/.*"\(.*\)".*/\1/')
+          if ! grep -q "## \[$NEW_VER\]" CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::Version $NEW_VER was bumped but CHANGELOG.md has no ## [$NEW_VER] section. Add an entry before releasing."
             exit 1
           fi
 
-          echo "CHANGELOG updated — OK"
+          echo "CHANGELOG has ## [$NEW_VER] entry — OK"
 
   smoke:
     name: smoke (e2e CLI)

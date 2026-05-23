@@ -57,9 +57,20 @@ def _save_raw(entries: list[dict]) -> None:
     _ANNOTATIONS_FILE.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _norm(path: str) -> str:
+    """Normalise to POSIX relative path — strip leading ./ or /."""
+    p = path.strip()
+    if p.startswith("./"):
+        p = p[2:]
+    elif p.startswith("/"):
+        p = p.lstrip("/")
+    return p or path.strip()
+
+
 def add_annotation(file: str, rule: str, *, permanent: bool = False) -> None:
     """Add an annotation for a file. Deduplicates by (file, rule)."""
     entries = _load_raw()
+    file = _norm(file)
     scope = "permanent" if permanent else "task"
     key = (file, rule)
     if any((e["file"], e["rule"]) == key for e in entries):
@@ -70,7 +81,8 @@ def add_annotation(file: str, rule: str, *, permanent: bool = False) -> None:
 
 def get_annotations(file: str) -> list[dict]:
     """Return all annotations for a file path."""
-    return [e for e in _load_raw() if e["file"] == file]
+    file = _norm(file)
+    return [e for e in _load_raw() if _norm(e["file"]) == file]
 
 
 def delete_task_annotations() -> int:

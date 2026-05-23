@@ -752,6 +752,16 @@ def _handle_session_start(args: dict) -> list[TextContent]:
         )
     else:
         body = checkpoint_to_toon(cp)
+
+    from relic.annotations import list_annotations
+
+    anns = list_annotations()
+    if anns:
+        files = sorted({a["file"] for a in anns})
+        ann_line = f"\nannotations[{len(anns)}] on {len(files)} file(s): {', '.join(files)}"
+        ann_line += "\n  → call relic_query <file> to see rules for each file"
+        body += ann_line
+
     return _wrap(body, call_type="query")
 
 

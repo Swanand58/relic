@@ -516,6 +516,52 @@ so you don't need to read the caller file to understand the dependency.
   Cleans up task-scoped annotations (permanent annotations survive).
 ```
 
+### Full lifecycle: save → compaction → restore
+
+This is the core use case for `relic_checkpoint` and `relic_session_start`.
+
+**Session 1 — start the task:**
+```
+→ relic_session_start()
+  Returns: no active checkpoint — starting fresh session.
+
+→ relic_query("src/auth/oauth.py")
+  ... edit the file ...
+
+→ relic_checkpoint(action="save", task="oauth-refresh",
+    phase="implementing token refresh",
+    done=[{"file": "src/auth/oauth.py", "note": "refresh flow done"}],
+    in_progress=[{"file": "src/auth/middleware.py", "focus": "attach token", "line": 45}],
+    next_steps=[{"task": "wire middleware into API views", "priority": "high"}])
+
+→ relic_annotate(file="src/auth/middleware.py",
+    rule="token TTL is 15 min — do not extend without security review")
+```
+
+**Context compaction happens. New session.**
+
+**Session 2 — restore and continue:**
+```
+→ relic_session_start(task="oauth-refresh")
+  Returns:
+    checkpoint{task,phase,updated,sessions}: oauth-refresh,implementing token refresh,...,2
+
+    done[1]{file,note}:
+      src/auth/oauth.py,refresh flow done
+
+    in_progress[1]{file,focus,line}:
+      src/auth/middleware.py,attach token,45
+
+    next[1]{task,priority}:
+      wire middleware into API views,high
+
+    annotations[1]{file,scope,rule}:
+      src/auth/middleware.py,task,token TTL is 15 min — do not extend without security review
+
+  Full context restored in ~450 tokens. No file re-reads needed.
+  Annotation will also appear automatically in relic_query("src/auth/middleware.py").
+```
+
 ---
 
 ### Before editing a file

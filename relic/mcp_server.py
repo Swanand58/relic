@@ -61,6 +61,9 @@ _USAGE_KEYS = (
     "search_count",
     "reindex_count",
     "diff_count",
+    "checkpoint_count",
+    "annotate_count",
+    "session_start_count",
     "total_response_tokens",
     "responses_under_200_tokens",
 )
@@ -702,8 +705,8 @@ def _handle_checkpoint(args: dict) -> list[TextContent]:
         cp = load_checkpoint(task)
         if not cp:
             label = f" '{task}'" if task else ""
-            return _wrap(f"no active checkpoint{label} — call save to create one.", call_type="query")
-        return _wrap(checkpoint_to_toon(cp), call_type="query")
+            return _wrap(f"no active checkpoint{label} — call save to create one.", call_type="checkpoint")
+        return _wrap(checkpoint_to_toon(cp), call_type="checkpoint")
 
     if action == "save":
         cp = save_checkpoint(
@@ -715,25 +718,26 @@ def _handle_checkpoint(args: dict) -> list[TextContent]:
             next_steps=args.get("next_steps"),
             task_name=args.get("task_name"),
         )
-        return _wrap(f"checkpoint saved: {cp.task} — {cp.phase or 'no phase set'}", call_type="query")
+        return _wrap(f"checkpoint saved: {cp.task} — {cp.phase or 'no phase set'}", call_type="checkpoint")
 
     if action == "close":
         existed = close_checkpoint(task)
         if not existed:
             label = f" '{task}'" if task else ""
-            return _wrap(f"no active checkpoint{label} to close.", call_type="query")
-        return _wrap("checkpoint closed and logged. .knowledge/checkpoint.toon deleted.", call_type="query")
+            return _wrap(f"no active checkpoint{label} to close.", call_type="checkpoint")
+        return _wrap("checkpoint closed and logged. .knowledge/checkpoint.toon deleted.", call_type="checkpoint")
 
     if action == "list":
         active = list_checkpoints()
         if not active:
-            return _wrap("no active checkpoints.", call_type="query")
-        lines = [f"active_checkpoints[{len(active)}]{{task,path}}:"]
-        for name, path in active:
-            lines.append(f"  {name},{path}")
-        return _wrap("\n".join(lines), call_type="query")
+            return _wrap("no active checkpoints.", call_type="checkpoint")
+        lines = [f"active_checkpoints[{len(active)}]{{task,phase,path}}:"]
+        for name, path, cp in active:
+            phase = cp.phase if cp else ""
+            lines.append(f"  {name},{phase},{path}")
+        return _wrap("\n".join(lines), call_type="checkpoint")
 
-    return _wrap(f"unknown action '{action}'. use: save | load | close | list", call_type="query")
+    return _wrap(f"unknown action '{action}'. use: save | load | close | list", call_type="checkpoint")
 
 
 def _handle_annotate(args: dict) -> list[TextContent]:
@@ -743,21 +747,21 @@ def _handle_annotate(args: dict) -> list[TextContent]:
     permanent = bool(args.get("permanent", False))
 
     if not file or not rule:
-        return _wrap("Error: file and rule are required.", call_type="query")
+        return _wrap("Error: file and rule are required.", call_type="annotate")
 
     if action == "delete":
         from relic.annotations import delete_annotation
 
         removed = delete_annotation(file, rule)
         if removed:
-            return _wrap(f"deleted annotation: {file}\nrule: {rule}", call_type="query")
-        return _wrap(f"not found: no annotation matching file={file} rule={rule}", call_type="query")
+            return _wrap(f"deleted annotation: {file}\nrule: {rule}", call_type="annotate")
+        return _wrap(f"not found: no annotation matching file={file} rule={rule}", call_type="annotate")
 
     from relic.annotations import add_annotation
 
     add_annotation(file, rule, permanent=permanent)
     scope = "permanent" if permanent else "task-scoped"
-    return _wrap(f"annotated: {file}\nscope: {scope}\nrule: {rule}", call_type="query")
+    return _wrap(f"annotated: {file}\nscope: {scope}\nrule: {rule}", call_type="annotate")
 
 
 def _handle_session_start(args: dict) -> list[TextContent]:
@@ -793,7 +797,7 @@ def _handle_session_start(args: dict) -> list[TextContent]:
             lines.append(f"  {a['file']},{a['scope']},{a['rule']}")
         body += "\n".join(lines)
 
-    return _wrap(body, call_type="query")
+    return _wrap(body, call_type="session_start")
 
 
 # ---------------------------------------------------------------------------

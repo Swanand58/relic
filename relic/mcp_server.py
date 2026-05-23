@@ -318,9 +318,21 @@ async def list_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["save", "load", "close", "list"]},
-                    "task": {"type": "string"},
-                    "task_name": {"type": "string"},
-                    "phase": {"type": "string"},
+                    "task": {
+                        "type": "string",
+                        "description": (
+                            "Named task key — routes to checkpoints/NAME.toon "
+                            "and sets display name. Omit for single default checkpoint."
+                        ),
+                    },
+                    "task_name": {
+                        "type": "string",
+                        "description": "Alias for task — prefer task.",
+                    },
+                    "phase": {
+                        "type": "string",
+                        "description": "Current phase (e.g. 'planning', 'implementing', 'done').",
+                    },
                     "done": {
                         "type": "array",
                         "items": {

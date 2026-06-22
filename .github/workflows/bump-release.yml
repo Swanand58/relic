@@ -25,7 +25,7 @@ jobs:
     name: bump version, commit, tag
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # Use PAT if available so push can bypass branch protection;
           # falls back to GITHUB_TOKEN for repos without strict protection.

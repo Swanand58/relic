@@ -24,6 +24,8 @@ Configure in any MCP-compatible agent (.claude/settings.json, cursor settings, e
 import asyncio
 import json
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
 from mcp.server import Server
@@ -31,6 +33,12 @@ from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
 from relic import freshness as _freshness
+from relic.annotations import (
+    add_annotation,
+    annotations_to_toon,
+    delete_annotation,
+    list_annotations,
+)
 from relic.checkpoint import (
     checkpoint_to_toon,
     close_checkpoint,
@@ -39,7 +47,7 @@ from relic.checkpoint import (
     save_checkpoint,
 )
 from relic.diff import compute_diff, diff_to_toon
-from relic.indexer import incremental_index, load_graph
+from relic.indexer import _is_test_file, incremental_index, load_graph
 from relic.search import (
     available_subprojects,
     render_search_toon,
@@ -152,9 +160,7 @@ async def _auto_reindex_if_stale() -> None:
 def _maybe_queue_briefing(tool_name: str) -> None:
     """Queue the session briefing when this is the first call of a session."""
     global _last_call_ts
-    import time as _time
-
-    now = _time.time()
+    now = time.time()
     with _session_lock:
         first_call = _last_call_ts == 0.0 or (now - _last_call_ts) > BRIEFING_IDLE_S
         _last_call_ts = now
@@ -713,8 +719,6 @@ def _query_single(
     )
 
     # Append any annotations for the focus file
-    from relic.annotations import annotations_to_toon
-
     ann = annotations_to_toon(focus_path)
     if ann:
         toon = toon + "\n\n" + ann
@@ -757,8 +761,6 @@ def _handle_search(args: dict) -> list[TextContent]:
     # wants — hide them by default so the signal stays on source files.
     hidden = 0
     if not include_tests:
-        from relic.indexer import _is_test_file
-
         kept_files = [d for d in file_matches if not _is_test_file(d.get("path", ""))]
         kept_symbols = [d for d in symbol_matches if not _is_test_file(d.get("path", ""))]
         hidden = (len(file_matches) - len(kept_files)) + (len(symbol_matches) - len(kept_symbols))
@@ -889,14 +891,10 @@ def _handle_annotate(args: dict) -> list[TextContent]:
         return _wrap("Error: file and rule are required.", call_type="annotate")
 
     if action == "delete":
-        from relic.annotations import delete_annotation
-
         removed = delete_annotation(file, rule)
         if removed:
             return _wrap(f"deleted annotation: {file}\nrule: {rule}", call_type="annotate")
         return _wrap(f"not found: no annotation matching file={file} rule={rule}", call_type="annotate")
-
-    from relic.annotations import add_annotation
 
     add_annotation(file, rule, permanent=permanent)
     scope = "permanent" if permanent else "task-scoped"
@@ -915,9 +913,6 @@ def _briefing_body(task: str | None) -> str:
     response of a session so the briefing arrives even when the agent never
     calls session_start explicitly.
     """
-    import time as _time
-    from datetime import datetime
-
     lines: list[str] = []
 
     # Graph briefing — always, regardless of checkpoint state
@@ -957,7 +952,7 @@ def _briefing_body(task: str | None) -> str:
         if cp.updated:
             try:
                 updated_dt = datetime.fromisoformat(cp.updated)
-                age_s = int(_time.time() - updated_dt.timestamp())
+                age_s = int(time.time() - updated_dt.timestamp())
                 if age_s > 7200:
                     h = age_s // 3600
                     m = (age_s % 3600) // 60
@@ -971,8 +966,6 @@ def _briefing_body(task: str | None) -> str:
         lines.append("no task checkpoint — use relic_checkpoint save task=<name> to start tracking progress.")
 
     # Annotations section
-    from relic.annotations import list_annotations
-
     anns = list_annotations()
     if anns:
         ann_lines = [f"\nannotations[{len(anns)}]{{file,scope,rule}}:"]

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from relic import style
 from relic.agent_config import RELIC_BLOCK_START
+from relic.freshness import freshness
 
 KNOWLEDGE_DIR = Path(".knowledge")
 
@@ -35,8 +36,6 @@ def _check_index(project_root: Path) -> Check:
     if not pkl.exists():
         return Check("index", "fail", "no .knowledge/index.pkl", "run: relic index")
     try:
-        from relic.freshness import freshness
-
         config = project_root / "relic.yaml"
         f = freshness(project_root, project_root / ".knowledge", config if config.exists() else None)
         if f.get("stale"):

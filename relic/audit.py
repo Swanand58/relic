@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 from relic import style
@@ -463,8 +464,6 @@ def compute_adoption(project_root: Path, claude_dir: Path | None = None, limit_s
         counts = _count_session_tools(t)
         if counts is None:
             continue
-        from datetime import datetime
-
         counts["date"] = datetime.fromtimestamp(t.stat().st_mtime).strftime("%Y-%m-%d")
         sessions.append(counts)
 

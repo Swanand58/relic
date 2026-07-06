@@ -425,6 +425,9 @@ def hook_cmd(
 @app.command(name="audit")
 def audit_cmd(
     usage: bool = typer.Option(False, "--usage", help="Show MCP call usage stats instead of token footprint."),
+    adoption: bool = typer.Option(
+        False, "--adoption", help="Show relic-vs-grep adoption rate from Claude Code transcripts."
+    ),
 ) -> None:
     """Measure relic's own token footprint in the agent context.
 
@@ -434,10 +437,17 @@ def audit_cmd(
     itself part of the 73% overhead problem documented for AI coding
     agents — the baseline tax should stay well under 1,500 tokens.
 
-    Pass --usage to show MCP call counts and response token totals instead.
+    Pass --usage for MCP call counts, or --adoption to see how often the
+    agent actually reached for relic instead of Grep/Glob across recent
+    Claude Code sessions in this project.
     """
     if usage:
         render_usage_audit(compute_usage_audit(KNOWLEDGE_DIR), console)
+        return
+    if adoption:
+        from relic.audit import compute_adoption, render_adoption
+
+        render_adoption(compute_adoption(PROJECT_ROOT), console)
         return
     audit = compute_audit(PROJECT_ROOT, KNOWLEDGE_DIR)
     render_audit(audit, console)

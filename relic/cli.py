@@ -140,9 +140,11 @@ def project_init() -> None:
     console.print(style.dim("next:"))
     arrow = style.ARROW
     sec = style.SECONDARY
-    console.print(f"   {arrow}  [bold {sec}]relic --init cursor[/]   set up Cursor")
-    console.print(f"   {arrow}  [bold {sec}]relic --init claude[/]   set up Claude Code")
-    console.print(f"   {arrow}  [bold {sec}]relic query <file>[/]    query the graph")
+    console.print(f"   {arrow}  [bold {sec}]relic --init cursor[/]     set up Cursor")
+    console.print(f"   {arrow}  [bold {sec}]relic --init claude[/]     set up Claude Code")
+    console.print(f"   {arrow}  [bold {sec}]relic --init copilot[/]    set up GitHub Copilot")
+    console.print(f"   {arrow}  [bold {sec}]relic --init windsurf[/]   set up Windsurf")
+    console.print(f"   {arrow}  [bold {sec}]relic query <file>[/]      query the graph")
 
 
 @app.command(name="index")

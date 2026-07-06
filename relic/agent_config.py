@@ -43,10 +43,10 @@ manual file reads.
     (c) you have not loaded the file this session and the task is non-trivial.
 - MUST call `relic_reindex` whenever the response header reports `stale=true`, or after you create, delete, or move files.
 - MUST call `relic_checkpoint close` when a PR is merged or task is abandoned.
-- MUST call `relic_checkpoint save task=<name>` after completing each file in `in_progress` — do not wait until session end.
+- SHOULD call `relic_checkpoint save` before ending a session or when context approaches limits.
 - SHOULD call `relic_query <symbol>` before introducing a new import or call site for a symbol whose definition you have not seen.
 - SHOULD call `relic_search <name>` instead of grep / file listings when you do not know where something lives.
-- SHOULD call `relic_annotate` when you re-read a section twice to understand it — that confusion is the signal. Use `permanent=true` for codebase invariants.
+- SHOULD call `relic_annotate file=<path> rule=<text> [permanent=true]` for non-obvious constraints — surfaces in every future relic_query for that file.
 - SKIP `relic_query` for small, isolated files (< 200 tokens, 0 callers) you would read in full anyway.
 - DO NOT call any "stats" tool — every response carries `index{age_s,stale,files_changed}` and `cost{response_tokens,focus_file_tokens}` headers.
 
@@ -75,9 +75,8 @@ Need the shortest link between two files or symbols
 Response header says `stale=true`, or you just created / deleted / moved a file
     → `relic_reindex`. (No need to call this proactively if `stale=false`.)
 
-You re-read a section twice to understand it
-    → `relic_annotate file=<path> rule=<text>` — that confusion is the signal.
-    Use `permanent=true` for codebase invariants (frozen signatures, intentional quirks).
+Discovered a non-obvious constraint (frozen signature, intentional quirk)
+    → `relic_annotate file=<path> rule=<text> permanent=true`.
 
 ### Example call
 
@@ -157,7 +156,11 @@ def _pick_example_file(project_root: Path) -> str:
         for n, d in G.nodes(data=True):
             if d.get("ntype") != "file":
                 continue
-            if Path(n).name in _BARREL_FILES:
+            name = Path(n).name
+            if name in _BARREL_FILES:
+                continue
+            # Test files make a poor demo — no imported_by, noisy exports.
+            if name.startswith("test_") or n.startswith("tests/") or "/tests/" in n:
                 continue
             deg = G.degree(n)
             if deg > best_degree:
@@ -203,12 +206,19 @@ def _remove_block(file_path: Path) -> str:
     return "removed"
 
 
+def _resolve_mcp_path(raw_path: str, project_root: Path) -> Path:
+    """Resolve MCP config path: expand ~ for global (home-dir) paths, else join with project_root."""
+    if raw_path.startswith("~"):
+        return Path(raw_path).expanduser()
+    return project_root / raw_path
+
+
 def _remove_mcp_config(agent_key: str, project_root: Path) -> str:
     """Remove the relic MCP server entry from the agent's MCP config file."""
     agent = AGENTS.get(agent_key, {})
     if "mcp_config" not in agent:
         return "not_applicable"
-    config_path = project_root / agent["mcp_config"]
+    config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
     if not config_path.exists():
         return "not_found"
     try:
@@ -238,7 +248,7 @@ def uninit_agent(agent_key: str, project_root: Path) -> None:
 
     if "mcp_config" in agent:
         mcp_action = _remove_mcp_config(agent_key, project_root)
-        config_path = project_root / agent["mcp_config"]
+        config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
         console.print(f"[green]✓[/green] [bold]{agent['name']} MCP[/bold] — {mcp_action} [dim]{config_path}[/dim]")
 
 
@@ -278,7 +288,8 @@ AGENTS: dict[str, dict] = {
     "copilot": {
         "name": "GitHub Copilot",
         "path": ".github/copilot-instructions.md",
-        # VS Code workspace MCP config — requires VS Code 1.99+
+        # VS Code workspace MCP config (requires VS Code 1.99+).
+        # root key is "servers" (not "mcpServers"), type field is required.
         "mcp_config": ".vscode/mcp.json",
         "mcp_key": "servers",
         "mcp_server": {"type": "stdio", "command": "relic", "args": ["mcp"]},
@@ -286,7 +297,17 @@ AGENTS: dict[str, dict] = {
     "cursor": {
         "name": "Cursor",
         "path": ".cursorrules",
+        # Project-level Cursor MCP config — takes precedence over global ~/.cursor/mcp.json
         "mcp_config": ".cursor/mcp.json",
+        "mcp_key": "mcpServers",
+        "mcp_server": {"command": "relic", "args": ["mcp"]},
+    },
+    "windsurf": {
+        "name": "Windsurf",
+        "path": ".windsurfrules",
+        # Windsurf MCP config is global-only (no project-level support).
+        # Write is skipped if ~/.codeium/windsurf/ doesn't exist (app not installed).
+        "mcp_config": "~/.codeium/windsurf/mcp_config.json",
         "mcp_key": "mcpServers",
         "mcp_server": {"command": "relic", "args": ["mcp"]},
     },
@@ -302,10 +323,16 @@ def _write_mcp_config(agent_key: str, project_root: Path) -> str:
     """Write MCP server registration for the given agent.
 
     Merges into existing config — does not overwrite unrelated keys.
-    Returns 'created' or 'updated'.
+    Returns 'created', 'updated', or 'skipped (app not installed)' for global configs
+    whose parent directory does not exist (e.g. Windsurf not installed).
     """
     agent = AGENTS[agent_key]
-    config_path = project_root / agent["mcp_config"]
+    config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
+
+    # For global (home-dir) configs: skip gracefully if the app isn't installed.
+    if agent["mcp_config"].startswith("~") and not config_path.parent.exists():
+        return "skipped (app not installed)"
+
     config_path.parent.mkdir(parents=True, exist_ok=True)
 
     if config_path.exists():
@@ -368,7 +395,7 @@ def init_agent(agent_key: str, project_root: Path) -> None:
 
     if "mcp_config" in agent:
         mcp_action = _write_mcp_config(agent_key, project_root)
-        config_path = project_root / agent["mcp_config"]
+        config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
         console.print(f"[green]✓[/green] [bold]{agent['name']} MCP[/bold] — {mcp_action} [dim]{config_path}[/dim]")
         console.print(
             "[dim]tools: relic_session_start, relic_query, relic_search, relic_reindex, relic_diff, relic_checkpoint, relic_annotate[/dim]"

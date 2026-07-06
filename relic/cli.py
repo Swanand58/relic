@@ -389,6 +389,25 @@ def mcp_cmd() -> None:
     run_mcp()
 
 
+@app.command(name="doctor")
+def doctor_cmd(
+    no_connect: bool = typer.Option(False, "--no-connect", help="Skip the `claude mcp list` connection check."),
+) -> None:
+    """Verify the relic installation end to end.
+
+    Checks the index, the relic binary on PATH (version drift breaks
+    hooks), MCP registration, stale settings keys, the Claude Code hook
+    suite, the instructions block, and — unless --no-connect — whether
+    Claude Code actually reports the server as connected. Config files
+    can all look right while the server is silently absent; this catches
+    that.
+    """
+    from relic.doctor import render_doctor, run_doctor
+
+    checks = run_doctor(PROJECT_ROOT, connect_check=not no_connect)
+    raise typer.Exit(render_doctor(checks, console))
+
+
 @app.command(name="hook", hidden=True)
 def hook_cmd(
     name: str = typer.Argument(..., help="Hook handler: session-start, post-edit, pre-grep."),

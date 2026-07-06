@@ -27,11 +27,12 @@ from relic.agent_config import RELIC_INSTRUCTIONS
 from relic.benchmark import _tokens
 from relic.mcp_server import list_tools
 
-# Hard caps. Phase 12 added checkpoint + annotation system: 3 new MCP tools
-# (relic_checkpoint, relic_session_start, relic_annotate) and new CLAUDE.md rules.
-# Instruction budget raised 950→1100; MCP budget raised 1100→1400 for 7 tools.
-INSTRUCTION_BUDGET = 1100
-MCP_TOTAL_BUDGET = 1400
+# Hard caps. The block shrank 995→~260 tokens once enforcement moved
+# server-side (auto-reindex, auto-briefing) and into Claude Code hooks —
+# every automated rule leaves the prose. MCP budget dropped 1400→1200
+# after the checkpoint schema was flattened to string arrays.
+INSTRUCTION_BUDGET = 300
+MCP_TOTAL_BUDGET = 1200
 
 
 class TestInstructionBudget:
@@ -42,11 +43,18 @@ class TestInstructionBudget:
             f"{INSTRUCTION_BUDGET}. Trim it or raise the budget on purpose."
         )
 
-    def test_contains_required_sections(self):
-        # Trimming must not delete the load-bearing parts. Pin the
-        # section headings so future edits don't accidentally drop them.
-        for marker in ("### Rules", "### Decision tree", "### Example call"):
-            assert marker in RELIC_INSTRUCTIONS, f"missing section: {marker}"
+    def test_contains_required_guidance(self):
+        # Trimming must not delete the load-bearing parts: the four
+        # behaviors prose still owns after server-side automation.
+        for marker in ("relic_query", "relic_search", "impact:", "TOON"):
+            assert marker in RELIC_INSTRUCTIONS, f"missing guidance: {marker}"
+
+    def test_no_rules_that_are_now_automated(self):
+        # Reindex and session_start happen server-side; instructing the
+        # agent to call them would be stale advice it can catch us on.
+        assert "relic_reindex" not in RELIC_INSTRUCTIONS
+        assert "relic_session_start" not in RELIC_INSTRUCTIONS
+        assert "MUST" not in RELIC_INSTRUCTIONS
 
 
 class TestMcpBudget:
@@ -62,9 +70,8 @@ class TestMcpBudget:
 
     def test_no_tool_description_exceeds_quarter_of_budget(self):
         # Catch one tool eating most of the budget rather than the bloat
-        # spreading evenly. Quarter of MCP_TOTAL_BUDGET is a generous cap
-        # given we ship four tools.
-        per_tool_cap = MCP_TOTAL_BUDGET // 2  # 250 — generous, blocks a single doubling
+        # spreading evenly.
+        per_tool_cap = MCP_TOTAL_BUDGET // 4
         for t in self._tools():
             cost = _tokens(t.description or "") + _tokens(str(t.inputSchema))
             assert cost <= per_tool_cap, f"{t.name} alone is {cost} tokens; per-tool cap is {per_tool_cap}."

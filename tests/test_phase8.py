@@ -450,32 +450,26 @@ class TestCostHeader:
 
 
 # ---------------------------------------------------------------------------
-# 8d — tiered MUST/SHOULD rules in instructions
+# 8d — short instruction block (tiered MUST/SHOULD rules replaced by
+# server-side automation + hooks; prose keeps only what can't be automated)
 # ---------------------------------------------------------------------------
 
 
-class TestTieredRules:
-    def test_tiered_must_has_criteria_a_b_c(self):
+class TestShortInstructions:
+    def test_no_tiered_must_rules_remain(self):
         from relic.agent_config import RELIC_INSTRUCTIONS
 
-        assert "(a)" in RELIC_INSTRUCTIONS
-        assert "(b)" in RELIC_INSTRUCTIONS
-        assert "(c)" in RELIC_INSTRUCTIONS
+        assert "MUST" not in RELIC_INSTRUCTIONS
 
-    def test_cost_header_mentioned_in_rules(self):
+    def test_skip_guidance_present(self):
         from relic.agent_config import RELIC_INSTRUCTIONS
 
-        assert "cost{" in RELIC_INSTRUCTIONS
+        assert "Skip relic" in RELIC_INSTRUCTIONS
 
-    def test_skip_rule_present(self):
+    def test_grep_redirect_present(self):
         from relic.agent_config import RELIC_INSTRUCTIONS
 
-        assert "SKIP" in RELIC_INSTRUCTIONS
-
-    def test_should_query_symbol_present(self):
-        from relic.agent_config import RELIC_INSTRUCTIONS
-
-        assert "SHOULD call `relic_query <symbol>`" in RELIC_INSTRUCTIONS
+        assert "instead of grep" in RELIC_INSTRUCTIONS
 
 
 # ---------------------------------------------------------------------------

@@ -25,11 +25,9 @@ if TYPE_CHECKING:
 def _safe(value: Any) -> str:
     """Render a primitive value safe for a TOON cell (no commas or newlines)."""
     s = str(value) if value is not None else ""
-    # Replace commas and newlines that would break tabular parsing
     s = s.replace("\n", " ").replace("\r", "")
-    # Only quote if contains comma
     if "," in s:
-        s = f'"{s}"'
+        s = '"' + s.replace('"', '\\"') + '"'
     return s
 
 
@@ -94,6 +92,7 @@ def subgraph_to_toon(
     exclude_tests: bool = False,
     max_neighbor_symbols: int = 0,
     include_intent: bool = True,
+    max_neighbors: int = 0,
 ) -> str:
     """Render a knowledge graph subgraph as a TOON document.
 
@@ -101,9 +100,12 @@ def subgraph_to_toon(
     - exports: full detail (name, type, line, signature) for the focus file
     - neighbor_symbols: name, type, file, signature for other files
 
-    When *exclude_tests* is True, symbols from test files are dropped from
-    ``neighbor_symbols`` (saves 40–60% tokens at depth 2).  Test files still
-    appear in ``neighbors`` and ``tested_by`` edges are preserved.
+    When *exclude_tests* is True, test files are dropped from ``neighbors``
+    and their symbols from ``neighbor_symbols`` (saves 40–60% tokens at
+    depth 2).  ``tested_by`` edges are preserved either way.
+
+    *max_neighbors* > 0 caps the ``neighbors`` table to the N most-connected
+    files, with a comment noting how many were hidden.
     """
     from relic.indexer import _is_test_file
 
@@ -112,12 +114,34 @@ def subgraph_to_toon(
     w.kv("focus", focus_path).blank()
 
     neighbor_files = [f for f in file_nodes if f["path"] != focus_path]
+    hidden_test_files = 0
+    if exclude_tests:
+        kept = [f for f in neighbor_files if not _is_test_file(f["path"])]
+        hidden_test_files = len(neighbor_files) - len(kept)
+        neighbor_files = kept
+    truncated_files = 0
+    if max_neighbors > 0 and len(neighbor_files) > max_neighbors:
+        path_refs: dict[str, int] = {}
+        for u, v in import_edges:
+            path_refs[u] = path_refs.get(u, 0) + 1
+            path_refs[v] = path_refs.get(v, 0) + 1
+        neighbor_files.sort(key=lambda f: path_refs.get(f["path"], 0), reverse=True)
+        truncated_files = len(neighbor_files) - max_neighbors
+        neighbor_files = neighbor_files[:max_neighbors]
     if neighbor_files:
         w.table(
             "neighbors",
             ["path", "language"],
             [[f["path"], f["language"]] for f in neighbor_files],
-        ).blank()
+        )
+        notes = []
+        if truncated_files:
+            notes.append(f"+{truncated_files} less-connected neighbor(s) hidden")
+        if hidden_test_files:
+            notes.append(f"{hidden_test_files} test file(s) hidden (exclude_tests=false to show)")
+        if notes:
+            w.comment("; ".join(notes))
+        w.blank()
 
     focus_symbols = [s for s in symbol_nodes if s["path"] == focus_path]
     if focus_symbols:

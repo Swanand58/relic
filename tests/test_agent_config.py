@@ -33,40 +33,43 @@ from relic.agent_config import (
 
 
 class TestInstructionsContent:
-    """Pin the imperative wording shipped in Phase 3.
+    """Pin the short instruction block.
 
-    These tests are deliberately brittle — they fail if someone softens the
-    MUST/SHOULD rules or removes the decision tree. That's the point.
+    Enforcement moved server-side (auto-reindex, auto-briefing) and into
+    Claude Code hooks — prose now only covers what automation can't:
+    query-before-edit, search-over-grep, impact-before-rename, annotate,
+    checkpoint. These tests fail if stale rules creep back in.
     """
 
-    def test_must_rules_present(self):
-        assert "MUST call `relic_query <path>`" in RELIC_INSTRUCTIONS
-        assert "MUST call `relic_reindex`" in RELIC_INSTRUCTIONS
+    def test_core_guidance_present(self):
+        assert "`relic_query <file-or-symbol>` before editing" in RELIC_INSTRUCTIONS
+        assert "`relic_search <name>` instead of grep" in RELIC_INSTRUCTIONS
+        assert '"impact:<symbol>"' in RELIC_INSTRUCTIONS
 
-    def test_should_rules_present(self):
-        assert "SHOULD call `relic_query <symbol>`" in RELIC_INSTRUCTIONS
-        assert "SHOULD call `relic_search" in RELIC_INSTRUCTIONS
+    def test_annotate_and_checkpoint_present(self):
+        assert "relic_annotate" in RELIC_INSTRUCTIONS
+        assert "relic_checkpoint save" in RELIC_INSTRUCTIONS
 
-    def test_no_stats_rule_present(self):
-        # `relic_stats` MCP tool was removed in 7.5a — freshness rides the
-        # response header.  Instructions must not tell agents to call it.
+    def test_no_automated_rules_present(self):
+        # These calls happen server-side now; instructing the agent to make
+        # them would be stale advice it can catch us on.
+        assert "relic_reindex" not in RELIC_INSTRUCTIONS
+        assert "relic_session_start" not in RELIC_INSTRUCTIONS
         assert "relic_stats" not in RELIC_INSTRUCTIONS
 
-    def test_freshness_header_explained(self):
-        # The header is the only freshness signal agents have — make sure
-        # the instructions point at it explicitly.
-        assert "stale=true" in RELIC_INSTRUCTIONS or "index{" in RELIC_INSTRUCTIONS
+    def test_automation_explained(self):
+        # The agent should know it doesn't need setup calls.
+        assert "refreshes itself" in RELIC_INSTRUCTIONS
 
-    def test_decision_tree_section_present(self):
-        assert "### Decision tree" in RELIC_INSTRUCTIONS
+    def test_toon_reading_hint_present(self):
+        assert "imported_by" in RELIC_INSTRUCTIONS
 
     def test_example_placeholder_present(self):
         # init_agent depends on this token being substitutable.
         assert RELIC_EXAMPLE_PLACEHOLDER in RELIC_INSTRUCTIONS
 
-    def test_no_descriptive_legacy_wording(self):
-        # The Phase 2 block opened with this phrasing — fail if it returns.
-        assert "Use the MCP tools below" not in RELIC_INSTRUCTIONS
+    def test_cli_fallback_present(self):
+        assert "relic query" in RELIC_INSTRUCTIONS
 
 
 # ---------------------------------------------------------------------------
@@ -166,4 +169,4 @@ class TestInitAgent:
         target = tmp_project / AGENTS[agent_key]["path"]
         content = target.read_text(encoding="utf-8")
         assert RELIC_BLOCK_START in content
-        assert "MUST call" in content  # imperative wording survived per-agent
+        assert "instead of grep" in content  # core guidance survived per-agent

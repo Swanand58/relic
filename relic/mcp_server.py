@@ -24,6 +24,8 @@ Configure in any MCP-compatible agent (.claude/settings.json, cursor settings, e
 import asyncio
 import json
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
 from mcp.server import Server
@@ -31,6 +33,12 @@ from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
 from relic import freshness as _freshness
+from relic.annotations import (
+    add_annotation,
+    annotations_to_toon,
+    delete_annotation,
+    list_annotations,
+)
 from relic.checkpoint import (
     checkpoint_to_toon,
     close_checkpoint,
@@ -39,7 +47,7 @@ from relic.checkpoint import (
     save_checkpoint,
 )
 from relic.diff import compute_diff, diff_to_toon
-from relic.indexer import incremental_index, load_graph
+from relic.indexer import _is_test_file, incremental_index, load_graph
 from relic.search import (
     available_subprojects,
     render_search_toon,
@@ -53,6 +61,117 @@ CONFIG_FILE = Path("relic.yaml")
 USAGE_FILE = KNOWLEDGE_DIR / "usage.json"
 
 server = Server("relic")
+
+# ---------------------------------------------------------------------------
+# In-memory graph cache (mtime-keyed, invalidated by reindex)
+# ---------------------------------------------------------------------------
+
+_G_CACHE: "object | None" = None  # nx.DiGraph at runtime
+_G_CACHE_PATH: str = ""
+_G_CACHE_MTIME: float = 0.0
+_G_CACHE_LOCK = threading.Lock()
+
+
+def _get_graph(knowledge_dir: Path) -> "tuple[object | None, str | None]":
+    """Return (graph, None) from cache or disk, or (None, error_str) if missing."""
+    global _G_CACHE, _G_CACHE_PATH, _G_CACHE_MTIME
+    pkl = knowledge_dir / "index.pkl"
+    _err = (
+        "Error: no index found. Ask the user to run `relic index` "
+        "in the project root once; subsequent reindexes are incremental."
+    )
+    if not pkl.exists():
+        return None, _err
+    try:
+        abs_pkl = str(pkl.resolve())
+        mtime = pkl.stat().st_mtime
+    except OSError:
+        return None, _err
+    with _G_CACHE_LOCK:
+        if _G_CACHE is not None and _G_CACHE_PATH == abs_pkl and mtime == _G_CACHE_MTIME:
+            return _G_CACHE, None
+        try:
+            G = load_graph(knowledge_dir)
+        except FileNotFoundError:
+            return None, _err
+        _G_CACHE = G
+        _G_CACHE_PATH = abs_pkl
+        _G_CACHE_MTIME = mtime
+        return G, None
+
+
+def _invalidate_graph_cache() -> None:
+    global _G_CACHE
+    with _G_CACHE_LOCK:
+        _G_CACHE = None
+
+
+# ---------------------------------------------------------------------------
+# Session-level automation — auto-reindex on stale, auto-briefing on first call
+#
+# Both remove a "MUST remember to call X" rule from the agent instructions:
+# enforcement that lives server-side works in every harness, hooks or not.
+# ---------------------------------------------------------------------------
+
+_session_lock = threading.Lock()
+_last_call_ts: float = 0.0
+_pending_notes: list[str] = []
+
+# Stdio MCP servers are spawned per client session, so "first call in this
+# process" ≈ "first call this session". Some clients keep the process alive
+# across chats — re-brief after this much idle time.
+BRIEFING_IDLE_S = 1800.0
+
+# Tools that read the graph and benefit from a fresh index. relic_diff is
+# excluded on purpose: its job is to show what changed *before* a reindex.
+_AUTO_REINDEX_TOOLS = {"relic_query", "relic_search", "relic_session_start"}
+
+
+def _add_note(text: str) -> None:
+    with _session_lock:
+        _pending_notes.append(text)
+
+
+def _drain_notes() -> list[str]:
+    with _session_lock:
+        notes = list(_pending_notes)
+        _pending_notes.clear()
+        return notes
+
+
+async def _auto_reindex_if_stale() -> None:
+    """Reindex incrementally when the index is stale — no agent action needed."""
+    try:
+        f = _freshness.freshness(Path("."), KNOWLEDGE_DIR, _config_path())
+    except Exception:
+        return
+    if not f.get("indexed") or not f.get("stale"):
+        return
+    try:
+        _, summary = await asyncio.to_thread(incremental_index, Path("."), KNOWLEDGE_DIR, _config_path())
+    except Exception:
+        return  # header still reports stale; relic_reindex remains available
+    _freshness.invalidate()
+    _invalidate_graph_cache()
+    changed = summary["added"] + summary["modified"] + summary["deleted"]
+    _add_note(f"auto_reindex: {changed} file(s) updated in {summary['elapsed_s']:.2f}s")
+
+
+def _maybe_queue_briefing(tool_name: str) -> None:
+    """Queue the session briefing when this is the first call of a session."""
+    global _last_call_ts
+    now = time.time()
+    with _session_lock:
+        first_call = _last_call_ts == 0.0 or (now - _last_call_ts) > BRIEFING_IDLE_S
+        _last_call_ts = now
+    if not first_call or tool_name == "relic_session_start":
+        return
+    try:
+        briefing = _briefing_body(None)
+    except Exception:
+        return
+    _add_note("session_briefing (auto — first call this session):\n" + briefing)
+
 
 # ---------------------------------------------------------------------------
 # Usage tracking (in-process, persisted to .knowledge/usage.json)
@@ -149,6 +268,7 @@ def _to_toon(
     exclude_tests: bool = False,
     max_neighbor_symbols: int = 0,
     include_intent: bool = True,
+    max_neighbors: int = 0,
 ) -> str:
     file_nodes = [d for _, d in subgraph.nodes(data=True) if d.get("ntype") == "file"]
     symbol_nodes = [d for _, d in subgraph.nodes(data=True) if d.get("ntype") == "symbol"]
@@ -171,18 +291,8 @@ def _to_toon(
         exclude_tests=exclude_tests,
         max_neighbor_symbols=max_neighbor_symbols,
         include_intent=include_intent,
+        max_neighbors=max_neighbors,
     )
-
-
-def _load_or_error(knowledge_dir: Path):
-    """Load graph or return an error string. Returns (G, None) or (None, error_str)."""
-    try:
-        return load_graph(knowledge_dir), None
-    except FileNotFoundError:
-        return None, (
-            "Error: no index found. Ask the user to run `relic index` "
-            "in the project root once; subsequent reindexes are incremental."
-        )
 
 
 def _config_path() -> Path | None:
@@ -197,6 +307,9 @@ def _freshness_header() -> str:
 
 def _wrap(text: str, focus_file_tokens: int = 0, call_type: str = "query") -> list[TextContent]:
     """Prefix freshness + cost headers onto a response and box it as TextContent."""
+    notes = _drain_notes()
+    if notes:
+        text = "\n\n".join(notes) + "\n\n" + text
     response_tokens = max(1, len(text) // 4)
     cost_line = f"cost{{response_tokens,focus_file_tokens}}: {response_tokens},{focus_file_tokens}"
     full_text = f"{_freshness_header()}\n{cost_line}\n{text}"
@@ -215,13 +328,11 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="relic_query",
             description=(
-                "TOON dependency context for a file or symbol: imports, exports, "
-                "signatures, neighbors, callers (up to `depth` hops). Call before "
-                "editing any unfamiliar file. Ambiguous symbol → TOON candidates "
-                "list; re-query with full file path. Supports space-separated "
-                "targets for batch query and Class.method dotted notation. "
-                "Shorthands: 'impact:TARGET' for blast-radius, 'A->B' for shortest path, "
-                "'cycles' for circular dependency detection."
+                "Call before editing an unfamiliar file or renaming a symbol. Returns exports, "
+                "imports, callers, signatures in a fraction of the tokens of reading the file. "
+                "Ambiguous symbol → candidate list; re-query with full file path. "
+                "Supports: batch (space-separated), Class.method notation, "
+                "'impact:X' blast-radius, 'A->B' shortest path, 'cycles' detection."
             ),
             inputSchema={
                 "type": "object",
@@ -257,9 +368,10 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="relic_search",
             description=(
-                "Ranked search for files and symbols by name. Use when you don't "
-                "know where something lives. Order: exact > prefix > substring, "
-                "well-connected nodes first on ties. Returns TOON."
+                "CALL INSTEAD OF GREP when you don't know where something lives. "
+                "Ranked: exact > prefix > substring, well-connected nodes first; "
+                "test files hidden unless include_tests=true. "
+                "Returns TOON. Use kind=file|symbol to narrow; subproject= for monorepos."
             ),
             inputSchema={
                 "type": "object",
@@ -283,6 +395,11 @@ async def list_tools() -> list[Tool]:
                         "description": "Max results per category.",
                         "default": 20,
                     },
+                    "include_tests": {
+                        "type": "boolean",
+                        "description": "Include matches from test files (default false).",
+                        "default": False,
+                    },
                 },
                 "required": ["query"],
             },
@@ -290,10 +407,10 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="relic_reindex",
             description=(
-                "Incremental rebuild — reparses only files whose mtime changed "
-                "since the last index. Call when the response header reports "
-                "`stale=true`. Sub-second on large repos. If no index exists, "
-                "the user must run `relic index` once first."
+                "Rarely needed — the server runs an incremental auto-reindex on a stale "
+                "index before every query/search. Call only to force a rebuild "
+                "(e.g. after bulk file moves). "
+                "If no index exists, user must run `relic index` once first."
             ),
             inputSchema={
                 "type": "object",
@@ -303,9 +420,9 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="relic_diff",
             description=(
-                "Detail of what changed since last index: per-file new / deleted "
-                "/ modified, with symbol-level changes. Use when the header says "
-                "stale and you want to know what before reindexing."
+                "Shows what changed since last index: added/deleted/modified files with "
+                "symbol-level diffs. Call when stale=true and you want to understand "
+                "the changes before reindexing."
             ),
             inputSchema={
                 "type": "object",
@@ -315,9 +432,9 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="relic_checkpoint",
             description=(
-                "Persistent task state across sessions/compactions. "
-                "save: merge delta (done[], in_progress[], constraints[], next_steps[], phase). "
-                "load: read state as TOON. close: delete + log one line. list: show all. "
+                "CALL AFTER FINISHING EACH FILE — survives context compaction. "
+                "save: merge progress delta (done[], in_progress[], constraints[], next_steps[], phase). "
+                "load: restore state as TOON. close: mark task done. list: show all. "
                 "done/constraints are additive; in_progress/next_steps replace."
             ),
             inputSchema={
@@ -332,52 +449,23 @@ async def list_tools() -> list[Tool]:
                     "phase": {"type": "string"},
                     "done": {
                         "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "file": {"type": "string", "description": "relative file path"},
-                                "note": {"type": "string", "description": "one-line summary of what changed"},
-                            },
-                            "required": ["file", "note"],
-                        },
+                        "items": {"type": "string"},
+                        "description": '"<file>: <note>" per completed file. Additive.',
                     },
                     "in_progress": {
                         "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "file": {"type": "string", "description": "relative file path"},
-                                "focus": {"type": "string", "description": "what you are doing in this file"},
-                                "line": {"type": "integer", "description": "approximate line number of current edit"},
-                            },
-                            "required": ["file", "focus"],
-                        },
+                        "items": {"type": "string"},
+                        "description": '"<file>: <current focus>". Replaces previous list.',
                     },
                     "constraints": {
                         "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "file": {"type": "string", "description": "relative file path"},
-                                "rule": {"type": "string", "description": "constraint or invariant to remember"},
-                            },
-                            "required": ["file", "rule"],
-                        },
+                        "items": {"type": "string"},
+                        "description": '"<file>: <rule>" invariants to remember. Additive.',
                     },
                     "next_steps": {
                         "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "task": {"type": "string", "description": "description of the next action to take"},
-                                "priority": {
-                                    "type": "string",
-                                    "enum": ["high", "medium", "low"],
-                                    "description": "how urgent this step is",
-                                },
-                            },
-                            "required": ["task", "priority"],
-                        },
+                        "items": {"type": "string"},
+                        "description": "Next actions, most urgent first. Replaces previous list.",
                     },
                 },
                 "required": ["action"],
@@ -386,9 +474,10 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="relic_session_start",
             description=(
-                "MUST call at start of every new conversation. "
-                "Returns index freshness + checkpoint state (phase, done, in_progress, "
-                "constraints, next_steps) in one TOON — restores context after compaction."
+                "FIRST CALL every session. Returns graph briefing (hot files, graph stats) "
+                "plus task checkpoint state in one TOON. "
+                "Replaces reading CLAUDE.md and multiple files manually. "
+                "Pass task= to restore a named checkpoint."
             ),
             inputSchema={
                 "type": "object",
@@ -398,10 +487,10 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="relic_annotate",
             description=(
-                "Attach or delete a per-file constraint — surfaces in every future relic_query. "
-                "action=add (default): attach rule. action=delete: remove exact rule. "
+                "CALL WHEN you re-read a section twice to understand it — annotate the why. "
+                "Annotations surface in every future relic_query for that file. "
                 "permanent=true: survives checkpoint close (codebase invariants). "
-                "Trigger: when you re-read a section twice to understand it — annotate why."
+                "action=delete: remove exact rule."
             ),
             inputSchema={
                 "type": "object",
@@ -429,6 +518,9 @@ async def list_tools() -> list[Tool]:
 @server.call_tool()
 async def call_tool(name: str, arguments: dict | None) -> list[TextContent]:
     args = arguments or {}
+    if name in _AUTO_REINDEX_TOOLS:
+        await _auto_reindex_if_stale()
+    _maybe_queue_briefing(name)
     if name == "relic_query":
         return _handle_query(args)
     if name == "relic_search":
@@ -505,7 +597,7 @@ def _handle_query(args: dict) -> list[TextContent]:
     # Shorthand: "impact:TARGET" → blast-radius analysis
     if target.startswith("impact:"):
         inner = target[len("impact:") :].strip()
-        G, err = _load_or_error(KNOWLEDGE_DIR)
+        G, err = _get_graph(KNOWLEDGE_DIR)
         if err:
             return _wrap(err, call_type="query")
         from relic.impact import compute_impact, render_impact_toon
@@ -517,7 +609,7 @@ def _handle_query(args: dict) -> list[TextContent]:
 
     # Shorthand: "cycles" → circular dependency detection
     if target.strip().lower() == "cycles":
-        G, err = _load_or_error(KNOWLEDGE_DIR)
+        G, err = _get_graph(KNOWLEDGE_DIR)
         if err:
             return _wrap(err, call_type="query")
         from relic.cycles import compute_cycles, render_cycles_toon
@@ -529,7 +621,7 @@ def _handle_query(args: dict) -> list[TextContent]:
     if "->" in target and not target.startswith("-"):
         parts = target.split("->", 1)
         src, dst = parts[0].strip(), parts[1].strip()
-        G, err = _load_or_error(KNOWLEDGE_DIR)
+        G, err = _get_graph(KNOWLEDGE_DIR)
         if err:
             return _wrap(err, call_type="query")
         from relic.impact import compute_path, render_path_toon
@@ -539,7 +631,7 @@ def _handle_query(args: dict) -> list[TextContent]:
             return _wrap(f"No path found between '{src}' and '{dst}'.", call_type="query")
         return _wrap(render_path_toon(src, dst, result), call_type="query")
 
-    G, err = _load_or_error(KNOWLEDGE_DIR)
+    G, err = _get_graph(KNOWLEDGE_DIR)
     if err:
         return _wrap(err, call_type="query")
 
@@ -547,18 +639,20 @@ def _handle_query(args: dict) -> list[TextContent]:
     focus_tokens = _focus_file_tokens(G, targets[0])
 
     if len(targets) == 1:
-        return _wrap(
-            _query_single(
-                G,
-                targets[0],
-                depth,
-                exclude_tests=exclude_tests,
-                max_neighbor_symbols=max_neighbor_symbols,
-                include_intent=include_intent,
-            ),
-            focus_file_tokens=focus_tokens,
-            call_type="query",
+        toon = _query_single(
+            G,
+            targets[0],
+            depth,
+            exclude_tests=exclude_tests,
+            max_neighbor_symbols=max_neighbor_symbols,
+            include_intent=include_intent,
         )
+        # Reinforce token savings when relic clearly won vs Read
+        response_tokens = max(1, len(toon) // 4)
+        if focus_tokens > 500 and focus_tokens > response_tokens:
+            saved = focus_tokens - response_tokens
+            toon += f"\n\n# relic_query={response_tokens} tokens vs Read={focus_tokens} tokens (saved {saved})"
+        return _wrap(toon, focus_file_tokens=focus_tokens, call_type="query")
 
     sections = [
         _query_single(
@@ -601,6 +695,15 @@ def _query_single(
         return candidates_to_toon(target, candidates)
 
     node_id = matches[0]
+
+    # Hub nodes explode at depth 2 — the response can cost more than reading
+    # the file. Clamp the default depth; an explicit depth >= 3 overrides.
+    clamp_note = ""
+    degree = G.degree(node_id)
+    if depth == 2 and degree > 40:
+        depth = 1
+        clamp_note = f"# hub node (degree {degree}) — depth clamped to 1; pass depth=3 to force a wider view"
+
     subgraph = _bfs_subgraph(G, node_id, depth)
 
     node_data = G.nodes[node_id]
@@ -612,14 +715,16 @@ def _query_single(
         exclude_tests=exclude_tests,
         max_neighbor_symbols=max_neighbor_symbols,
         include_intent=include_intent,
+        max_neighbors=15,
     )
 
     # Append any annotations for the focus file
-    from relic.annotations import annotations_to_toon
-
     ann = annotations_to_toon(focus_path)
     if ann:
         toon = toon + "\n\n" + ann
+
+    if clamp_note:
+        toon = clamp_note + "\n\n" + toon
 
     return toon
 
@@ -629,11 +734,12 @@ def _handle_search(args: dict) -> list[TextContent]:
     kind: str = args.get("kind", "all")
     subproject = args.get("subproject") or None
     limit: int = int(args.get("limit", 20))
+    include_tests: bool = bool(args.get("include_tests", False))
 
     if not query:
         return _wrap("Error: query is required.", call_type="search")
 
-    G, err = _load_or_error(KNOWLEDGE_DIR)
+    G, err = _get_graph(KNOWLEDGE_DIR)
     if err:
         return _wrap(err, call_type="search")
 
@@ -650,7 +756,20 @@ def _handle_search(args: dict) -> list[TextContent]:
         subproject=subproject,
         limit=limit,  # type: ignore[arg-type]
     )
-    return _wrap(render_search_toon(query, file_matches, symbol_matches, literal_matches), call_type="search")
+
+    # Test files rank high by name similarity but are rarely what the agent
+    # wants — hide them by default so the signal stays on source files.
+    hidden = 0
+    if not include_tests:
+        kept_files = [d for d in file_matches if not _is_test_file(d.get("path", ""))]
+        kept_symbols = [d for d in symbol_matches if not _is_test_file(d.get("path", ""))]
+        hidden = (len(file_matches) - len(kept_files)) + (len(symbol_matches) - len(kept_symbols))
+        file_matches, symbol_matches = kept_files, kept_symbols
+
+    body = render_search_toon(query, file_matches, symbol_matches, literal_matches)
+    if hidden:
+        body += f"\n\n# {hidden} test match(es) hidden — pass include_tests=true to show"
+    return _wrap(body, call_type="search")
 
 
 async def _handle_reindex() -> list[TextContent]:
@@ -666,9 +785,9 @@ async def _handle_reindex() -> list[TextContent]:
     except Exception as exc:
         return _wrap(f"Reindex failed: {exc}", call_type="reindex")
 
-    # Reindex changed the on-disk state — drop the freshness cache so the
-    # header in this response (and the next call's) reflects reality.
+    # Reindex changed the on-disk state — drop caches so next call reflects reality.
     _freshness.invalidate()
+    _invalidate_graph_cache()
 
     file_count = sum(1 for _, d in G.nodes(data=True) if d.get("ntype") == "file")
     symbol_count = sum(1 for _, d in G.nodes(data=True) if d.get("ntype") == "symbol")
@@ -700,6 +819,20 @@ def _handle_diff() -> list[TextContent]:
     return _wrap(diff_to_toon(result), call_type="diff")
 
 
+def _coerce_checkpoint_entries(items: list | None, key_field: str, val_field: str) -> list[dict] | None:
+    """Accept both '<key>: <value>' strings (current schema) and dicts (older clients)."""
+    if items is None:
+        return None
+    out: list[dict] = []
+    for it in items:
+        if isinstance(it, dict):
+            out.append(it)
+        elif isinstance(it, str):
+            key, _, val = it.partition(":")
+            out.append({key_field: key.strip(), val_field: val.strip()})
+    return out
+
+
 def _handle_checkpoint(args: dict) -> list[TextContent]:
     action = args.get("action", "")
     task = args.get("task") or None
@@ -712,13 +845,18 @@ def _handle_checkpoint(args: dict) -> list[TextContent]:
         return _wrap(checkpoint_to_toon(cp), call_type="checkpoint")
 
     if action == "save":
+        next_steps = args.get("next_steps")
+        if next_steps is not None:
+            next_steps = [
+                e if isinstance(e, dict) else {"task": str(e).strip(), "priority": "medium"} for e in next_steps
+            ]
         cp = save_checkpoint(
             task=task,
             phase=args.get("phase"),
-            done=args.get("done"),
-            in_progress=args.get("in_progress"),
-            constraints=args.get("constraints"),
-            next_steps=args.get("next_steps"),
+            done=_coerce_checkpoint_entries(args.get("done"), "file", "note"),
+            in_progress=_coerce_checkpoint_entries(args.get("in_progress"), "file", "focus"),
+            constraints=_coerce_checkpoint_entries(args.get("constraints"), "file", "rule"),
+            next_steps=next_steps,
             task_name=args.get("task_name"),
         )
         return _wrap(f"checkpoint saved: {cp.task} — {cp.phase or 'no phase set'}", call_type="checkpoint")
@@ -753,14 +891,10 @@ def _handle_annotate(args: dict) -> list[TextContent]:
         return _wrap("Error: file and rule are required.", call_type="annotate")
 
     if action == "delete":
-        from relic.annotations import delete_annotation
-
         removed = delete_annotation(file, rule)
         if removed:
             return _wrap(f"deleted annotation: {file}\nrule: {rule}", call_type="annotate")
         return _wrap(f"not found: no annotation matching file={file} rule={rule}", call_type="annotate")
-
-    from relic.annotations import add_annotation
 
     add_annotation(file, rule, permanent=permanent)
     scope = "permanent" if permanent else "task-scoped"
@@ -768,39 +902,78 @@ def _handle_annotate(args: dict) -> list[TextContent]:
 
 
 def _handle_session_start(args: dict) -> list[TextContent]:
-    import time as _time
-    from datetime import datetime
-
     task = args.get("task") or None
-    cp = load_checkpoint(task)
-    if not cp:
-        body = (
-            "no active checkpoint — starting fresh session.\n"
-            "tip: relic_checkpoint save task=<name> to begin tracking state."
+    return _wrap(_briefing_body(task), call_type="session_start")
+
+
+def _briefing_body(task: str | None) -> str:
+    """Graph summary + hot files + checkpoint + annotations as one TOON string.
+
+    Served by relic_session_start, and auto-prepended to the first tool
+    response of a session so the briefing arrives even when the agent never
+    calls session_start explicitly.
+    """
+    lines: list[str] = []
+
+    # Graph briefing — always, regardless of checkpoint state
+    G, graph_err = _get_graph(KNOWLEDGE_DIR)
+    if G is not None:
+        file_count = sum(1 for _, d in G.nodes(data=True) if d.get("ntype") == "file")
+        symbol_count = sum(1 for _, d in G.nodes(data=True) if d.get("ntype") == "symbol")
+        edge_count = G.number_of_edges()
+        codebase_size = G.graph.get("codebase_fit", {}).get("verdict", "unknown")
+        lines.append(
+            f"graph_summary{{files,symbols,edges,codebase_size}}: "
+            f"{file_count},{symbol_count},{edge_count},{codebase_size}"
         )
+
+        # Hot files: top 5 most depended-upon by other files (import in-degree)
+        in_deg: dict[str, int] = {}
+        for u, v, d in G.edges(data=True):
+            if d.get("etype") == "imports":
+                in_deg[v] = in_deg.get(v, 0) + 1
+
+        if in_deg:
+            file_nodes = [(n, d) for n, d in G.nodes(data=True) if d.get("ntype") == "file"]
+            hot = sorted(file_nodes, key=lambda x: in_deg.get(x[0], 0), reverse=True)[:5]
+            lines.append("")
+            lines.append(f"hot_files[{len(hot)}]{{path,imported_by}}:")
+            for n, _ in hot:
+                lines.append(f"  {n},{in_deg.get(n, 0)}")
     else:
-        body = checkpoint_to_toon(cp)
+        lines.append(f"graph: {graph_err or 'not indexed — run relic index first.'}")
+
+    lines.append("")
+
+    # Checkpoint section
+    cp = load_checkpoint(task)
+    if cp:
+        cp_body = checkpoint_to_toon(cp)
         if cp.updated:
             try:
                 updated_dt = datetime.fromisoformat(cp.updated)
-                age_s = int(_time.time() - updated_dt.timestamp())
+                age_s = int(time.time() - updated_dt.timestamp())
                 if age_s > 7200:
                     h = age_s // 3600
                     m = (age_s % 3600) // 60
-                    body += f"\n\nWARNING: checkpoint is {h}h {m}m old — verify next_steps still reflect current state."
+                    cp_body += (
+                        f"\n\nWARNING: checkpoint is {h}h {m}m old — verify next_steps still reflect current state."
+                    )
             except ValueError:
                 pass
+        lines.append(cp_body)
+    else:
+        lines.append("no task checkpoint — use relic_checkpoint save task=<name> to start tracking progress.")
 
-    from relic.annotations import list_annotations
-
+    # Annotations section
     anns = list_annotations()
     if anns:
-        lines = [f"\nannotations[{len(anns)}]{{file,scope,rule}}:"]
+        ann_lines = [f"\nannotations[{len(anns)}]{{file,scope,rule}}:"]
         for a in anns:
-            lines.append(f"  {a['file']},{a['scope']},{a['rule']}")
-        body += "\n".join(lines)
+            ann_lines.append(f"  {a['file']},{a['scope']},{a['rule']}")
+        lines.append("\n".join(ann_lines))
 
-    return _wrap(body, call_type="session_start")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------

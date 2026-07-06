@@ -29,103 +29,24 @@ RELIC_EXAMPLE_PLACEHOLDER = "__RELIC_EXAMPLE_FILE__"
 RELIC_INSTRUCTIONS = """\
 ## Relic — Codebase Knowledge Graph
 
-Relic exposes a static knowledge graph of this repository via MCP tools.
-Ground every edit in real dependency information instead of guessing or
-re-reading files. Typical query is 300–1,200 tokens vs 5,000–40,000 for
-manual file reads.
+MCP tools backed by a dependency graph of this repo. A query returns exports,
+signatures, and callers for a fraction of the tokens of reading the file.
+The index refreshes itself and a session briefing arrives with the first
+tool response — no setup or reindex calls needed.
 
-### Rules
+- `relic_query <file-or-symbol>` before editing an unfamiliar file.
+- `relic_search <name>` instead of grep when you don't know where something lives.
+- `relic_query "impact:<symbol>"` before renaming or changing a shared interface.
+- `relic_annotate file=<path> rule=<text> permanent=true` to record a
+  non-obvious constraint; `relic_checkpoint save` before ending a long task.
+- Skip relic for tiny isolated files you would read in full anyway.
 
-- MUST call `relic_session_start` at the start of every new conversation.
-- MUST call `relic_query <path>` before edits when ANY of:
-    (a) the file has > 5 callers (check `imported_by` count in TOON output), OR
-    (b) the file is > 1,500 tokens (~6 KB) on disk — `cost{focus_file_tokens}` tells you, OR
-    (c) you have not loaded the file this session and the task is non-trivial.
-- MUST call `relic_reindex` whenever the response header reports `stale=true`, or after you create, delete, or move files.
-- MUST call `relic_checkpoint close` when a PR is merged or task is abandoned.
-- MUST call `relic_checkpoint save task=<name>` after completing each file in `in_progress` — do not wait until session end.
-- SHOULD call `relic_query <symbol>` before introducing a new import or call site for a symbol whose definition you have not seen.
-- SHOULD call `relic_search <name>` instead of grep / file listings when you do not know where something lives.
-- SHOULD call `relic_annotate` when you re-read a section twice to understand it — that confusion is the signal. Use `permanent=true` for codebase invariants.
-- SKIP `relic_query` for small, isolated files (< 200 tokens, 0 callers) you would read in full anyway.
-- DO NOT call any "stats" tool — every response carries `index{age_s,stale,files_changed}` and `cost{response_tokens,focus_file_tokens}` headers.
+Output is TOON: tables declare columns once (`exports[3]{name,type,line}`),
+one row per line. `imports` = files this file uses; `imported_by` = files
+that depend on it.
 
-### Decision tree
-
-Starting a new conversation or resuming after context compaction
-    → `relic_session_start`.
-
-About to edit a file you have not loaded this session
-    → `relic_query <path>` first, then read only the symbols you actually need.
-
-Need to call or import a symbol whose definition you have not seen
-    → `relic_query <symbol>`.
-    If the response is `ambiguous: ... matches N symbols`, re-query with the full file path.
-
-You don't know where something lives
-    → `relic_search <name>` (use `kind=symbol` or `kind=file` to narrow,
-      `subproject=<name>` in monorepos).
-
-About to rename a symbol or change a widely-used interface
-    → `relic_query "impact:<symbol>"` — every file that will break.
-
-Need the shortest link between two files or symbols
-    → `relic_query "A->B"`.
-
-Response header says `stale=true`, or you just created / deleted / moved a file
-    → `relic_reindex`. (No need to call this proactively if `stale=false`.)
-
-You re-read a section twice to understand it
-    → `relic_annotate file=<path> rule=<text>` — that confusion is the signal.
-    Use `permanent=true` for codebase invariants (frozen signatures, intentional quirks).
-
-### Example call
-
-Try this on a real file in this project to see the output format:
-
-```
-relic_query __RELIC_EXAMPLE_FILE__
-```
-
-### Reading TOON output
-
-```
-index{age_s,stale,files_changed}: 12,false,0
-cost{response_tokens,focus_file_tokens}: 847,312
-
-focus: src/payments/processor.py
-
-neighbors[3]{path,language,subproject}:
-  src/payments/models.py,python,payments
-  src/core/database.py,python,core
-
-exports[5]{name,type,line,signature,intent}:
-  PaymentProcessor,class,12,PaymentProcessor,Handles payment authorization and capture
-  process_payment,function,45,process_payment(order: Order) -> Receipt,Authorize card and emit receipt
-
-imports[2]{from,to}:
-  src/payments/processor.py,src/payments/models.py
-
-imported_by[1]{from,to}:
-  src/api/views.py,src/payments/processor.py
-```
-
-TOON tables declare column names once, then list values row-by-row.
-`imports` = this file imports from; `imported_by` = other files that depend on this file.
-
-### CLI (if MCP unavailable)
-
-```bash
-relic query __RELIC_EXAMPLE_FILE__
-relic search PaymentProcessor
-relic impact PaymentProcessor
-relic index
-```
-
-### Knowledge graph files
-
-- `.knowledge/index.pkl` — binary graph (gitignored, local only)
-- `.knowledge/index.toon` — human-readable TOON index (gitignored, local only)
+Example: `relic_query __RELIC_EXAMPLE_FILE__`
+CLI fallback: `relic query <target>` · `relic search <name>` · `relic index`
 """
 
 
@@ -157,7 +78,11 @@ def _pick_example_file(project_root: Path) -> str:
         for n, d in G.nodes(data=True):
             if d.get("ntype") != "file":
                 continue
-            if Path(n).name in _BARREL_FILES:
+            name = Path(n).name
+            if name in _BARREL_FILES:
+                continue
+            # Test files make a poor demo — no imported_by, noisy exports.
+            if name.startswith("test_") or n.startswith("tests/") or "/tests/" in n:
                 continue
             deg = G.degree(n)
             if deg > best_degree:
@@ -203,12 +128,19 @@ def _remove_block(file_path: Path) -> str:
     return "removed"
 
 
+def _resolve_mcp_path(raw_path: str, project_root: Path) -> Path:
+    """Resolve MCP config path: expand ~ for global (home-dir) paths, else join with project_root."""
+    if raw_path.startswith("~"):
+        return Path(raw_path).expanduser()
+    return project_root / raw_path
+
+
 def _remove_mcp_config(agent_key: str, project_root: Path) -> str:
     """Remove the relic MCP server entry from the agent's MCP config file."""
     agent = AGENTS.get(agent_key, {})
     if "mcp_config" not in agent:
         return "not_applicable"
-    config_path = project_root / agent["mcp_config"]
+    config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
     if not config_path.exists():
         return "not_found"
     try:
@@ -234,21 +166,38 @@ def uninit_agent(agent_key: str, project_root: Path) -> None:
     agent = AGENTS[agent_key]
     target = project_root / agent["path"]
     action = _remove_block(target)
+    # A rules file we created that now holds only our preamble is ours to delete.
+    preamble = agent.get("preamble", "")
+    if preamble and target.exists() and target.read_text(encoding="utf-8").strip() == preamble.strip():
+        target.unlink()
     console.print(f"[green]✓[/green] [bold]{agent['name']}[/bold] — instructions {action} [dim]{target}[/dim]")
+
+    for legacy in agent.get("legacy_paths", []):
+        if _remove_block(project_root / legacy) == "removed":
+            console.print(f"[green]✓[/green] [bold]{agent['name']}[/bold] — removed block from [dim]{legacy}[/dim]")
 
     if "mcp_config" in agent:
         mcp_action = _remove_mcp_config(agent_key, project_root)
-        config_path = project_root / agent["mcp_config"]
+        config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
         console.print(f"[green]✓[/green] [bold]{agent['name']} MCP[/bold] — {mcp_action} [dim]{config_path}[/dim]")
 
+    if agent_key == "claude":
+        hook_action = _remove_claude_hooks(project_root)
+        console.print(f"[green]✓[/green] [bold]Claude Code hooks[/bold] — {hook_action}")
 
-def _upsert_block(file_path: Path, content: str) -> str:
-    """Insert or replace the relic block in a file. Returns 'created' or 'updated'."""
+
+def _upsert_block(file_path: Path, content: str, preamble: str = "") -> str:
+    """Insert or replace the relic block in a file. Returns 'created' or 'updated'.
+
+    *preamble* is prepended only when the file is created from scratch —
+    used for Cursor .mdc frontmatter (alwaysApply). Existing files keep
+    whatever header they already have.
+    """
     block = _wrap_block(content)
 
     if not file_path.exists():
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(block, encoding="utf-8")
+        file_path.write_text(preamble + block, encoding="utf-8")
         return "created"
 
     existing = file_path.read_text(encoding="utf-8")
@@ -278,15 +227,32 @@ AGENTS: dict[str, dict] = {
     "copilot": {
         "name": "GitHub Copilot",
         "path": ".github/copilot-instructions.md",
-        # VS Code workspace MCP config — requires VS Code 1.99+
+        # VS Code workspace MCP config (requires VS Code 1.99+).
+        # root key is "servers" (not "mcpServers"), type field is required.
         "mcp_config": ".vscode/mcp.json",
         "mcp_key": "servers",
         "mcp_server": {"type": "stdio", "command": "relic", "args": ["mcp"]},
     },
     "cursor": {
         "name": "Cursor",
-        "path": ".cursorrules",
+        # Modern Cursor rules file — alwaysApply keeps it in context every turn,
+        # unlike the deprecated .cursorrules (still cleaned up via legacy_paths).
+        "path": ".cursor/rules/relic.mdc",
+        "preamble": (
+            "---\ndescription: Relic codebase knowledge graph — query before edit\nalwaysApply: true\n---\n\n"
+        ),
+        "legacy_paths": [".cursorrules"],
+        # Project-level Cursor MCP config — takes precedence over global ~/.cursor/mcp.json
         "mcp_config": ".cursor/mcp.json",
+        "mcp_key": "mcpServers",
+        "mcp_server": {"command": "relic", "args": ["mcp"]},
+    },
+    "windsurf": {
+        "name": "Windsurf",
+        "path": ".windsurfrules",
+        # Windsurf MCP config is global-only (no project-level support).
+        # Write is skipped if ~/.codeium/windsurf/ doesn't exist (app not installed).
+        "mcp_config": "~/.codeium/windsurf/mcp_config.json",
         "mcp_key": "mcpServers",
         "mcp_server": {"command": "relic", "args": ["mcp"]},
     },
@@ -302,10 +268,16 @@ def _write_mcp_config(agent_key: str, project_root: Path) -> str:
     """Write MCP server registration for the given agent.
 
     Merges into existing config — does not overwrite unrelated keys.
-    Returns 'created' or 'updated'.
+    Returns 'created', 'updated', or 'skipped (app not installed)' for global configs
+    whose parent directory does not exist (e.g. Windsurf not installed).
     """
     agent = AGENTS[agent_key]
-    config_path = project_root / agent["mcp_config"]
+    config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
+
+    # For global (home-dir) configs: skip gracefully if the app isn't installed.
+    if agent["mcp_config"].startswith("~") and not config_path.parent.exists():
+        return "skipped (app not installed)"
+
     config_path.parent.mkdir(parents=True, exist_ok=True)
 
     if config_path.exists():
@@ -327,35 +299,78 @@ def _write_mcp_config(agent_key: str, project_root: Path) -> str:
     return action
 
 
-def _strip_stale_claude_hooks(project_root: Path) -> None:
-    """Remove stale relic PreToolUse hooks written by older relic versions into .claude/settings.json."""
+# Claude Code hook suite — structural enforcement that survives context
+# growth and compaction, unlike prose instructions. Handlers in relic/hooks.py.
+_CLAUDE_HOOKS: dict[str, dict[str, str]] = {
+    "SessionStart": {"matcher": "startup|resume|compact", "command": "relic hook session-start"},
+    "PostToolUse": {"matcher": "Edit|Write|MultiEdit", "command": "relic hook post-edit"},
+    "PreToolUse": {"matcher": "Grep|Glob", "command": "relic hook pre-grep"},
+}
+
+
+def _is_relic_hook_entry(entry: object) -> bool:
+    return isinstance(entry, dict) and any(
+        isinstance(h, dict) and "relic" in h.get("command", "") for h in entry.get("hooks", [])
+    )
+
+
+def _read_claude_settings(project_root: Path) -> tuple[Path, dict]:
     settings_path = project_root / ".claude" / "settings.json"
-    if not settings_path.exists():
-        return
-    try:
-        config = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return
-    hooks = config.get("hooks", {})
-    pre_tool_use = hooks.get("PreToolUse", [])
-    cleaned = [
-        entry
-        for entry in pre_tool_use
-        if not (
-            isinstance(entry, dict)
-            and any(isinstance(h, dict) and "relic" in h.get("command", "") for h in entry.get("hooks", []))
+    if settings_path.exists():
+        try:
+            return settings_path, json.loads(settings_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+    return settings_path, {}
+
+
+def _write_claude_hooks(project_root: Path) -> str:
+    """Install (or refresh) the relic hook suite in .claude/settings.json.
+
+    Idempotent: strips any previous relic hook entries (including ones from
+    older relic versions) before appending the current suite. Never touches
+    non-relic hooks or other settings keys.
+    """
+    settings_path, config = _read_claude_settings(project_root)
+    hooks = config.setdefault("hooks", {})
+    for event, spec in _CLAUDE_HOOKS.items():
+        entries = [e for e in hooks.get(event, []) if not _is_relic_hook_entry(e)]
+        entries.append(
+            {
+                "matcher": spec["matcher"],
+                "hooks": [{"type": "command", "command": spec["command"]}],
+            }
         )
-    ]
-    if cleaned == pre_tool_use:
-        return
-    hooks["PreToolUse"] = cleaned
-    if not cleaned:
-        del hooks["PreToolUse"]
+        hooks[event] = entries
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return "installed"
+
+
+def _remove_claude_hooks(project_root: Path) -> str:
+    """Strip all relic hook entries from .claude/settings.json."""
+    settings_path, config = _read_claude_settings(project_root)
+    hooks = config.get("hooks", {})
+    if not hooks:
+        return "not_found"
+    changed = False
+    for event in list(hooks):
+        cleaned = [e for e in hooks[event] if not _is_relic_hook_entry(e)]
+        if cleaned != hooks[event]:
+            changed = True
+            if cleaned:
+                hooks[event] = cleaned
+            else:
+                del hooks[event]
+    if not changed:
+        return "not_found"
     if not hooks:
         config.pop("hooks", None)
+    if config:
+        settings_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     else:
-        config["hooks"] = hooks
-    settings_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        settings_path.unlink()
+    return "removed"
 
 
 def init_agent(agent_key: str, project_root: Path) -> None:
@@ -363,19 +378,28 @@ def init_agent(agent_key: str, project_root: Path) -> None:
     agent = AGENTS[agent_key]
     target = project_root / agent["path"]
     instructions = RELIC_INSTRUCTIONS.replace(RELIC_EXAMPLE_PLACEHOLDER, _pick_example_file(project_root))
-    action = _upsert_block(target, instructions)
+    action = _upsert_block(target, instructions, preamble=agent.get("preamble", ""))
     console.print(f"[green]✓[/green] [bold]{agent['name']}[/bold] — {action} [dim]{target}[/dim]")
+
+    # Migrate away from deprecated locations (e.g. Cursor's legacy .cursorrules)
+    for legacy in agent.get("legacy_paths", []):
+        if _remove_block(project_root / legacy) == "removed":
+            console.print(f"[green]✓[/green] [bold]{agent['name']}[/bold] — migrated block out of [dim]{legacy}[/dim]")
 
     if "mcp_config" in agent:
         mcp_action = _write_mcp_config(agent_key, project_root)
-        config_path = project_root / agent["mcp_config"]
+        config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
         console.print(f"[green]✓[/green] [bold]{agent['name']} MCP[/bold] — {mcp_action} [dim]{config_path}[/dim]")
         console.print(
             "[dim]tools: relic_session_start, relic_query, relic_search, relic_reindex, relic_diff, relic_checkpoint, relic_annotate[/dim]"
         )
 
     if agent_key == "claude":
-        _strip_stale_claude_hooks(project_root)
+        hook_action = _write_claude_hooks(project_root)
+        console.print(
+            f"[green]✓[/green] [bold]Claude Code hooks[/bold] — {hook_action} "
+            "[dim].claude/settings.json (session-start, post-edit, pre-grep)[/dim]"
+        )
 
 
 def init_all_agents(project_root: Path) -> None:

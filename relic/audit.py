@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 
 from relic import style
@@ -32,8 +34,8 @@ from relic.toon import subgraph_to_toon
 
 # Healthy ranges for relic's own tax. Tuned so a typical agent has at
 # least 80 % of its system-prompt budget left after relic registers.
-TAX_HEALTHY = 2275  # ✓ green  (raised from 2250 — annotate delete action + checkpoint UX improvements)
-TAX_WARN = 2800  # ⚠ yellow above this
+TAX_HEALTHY = 1500  # ✓ green (lowered from 2275 — instructions shrank to ~260 tokens, checkpoint schema flattened)
+TAX_WARN = 2000  # ⚠ yellow above this
 # Above TAX_WARN → ✗ red. Means relic is contributing meaningfully to the
 # kind of overhead the article called out — time to trim.
 
@@ -389,6 +391,122 @@ def render_usage_audit(usage: dict | None, console) -> None:
     console.print(style.kv("total response tokens", f"~{total:,}", key_width=kw))
     tiny = usage.get("responses_under_200_tokens", 0)
     console.print(style.kv("tiny responses (< 200 tok)", str(tiny), key_width=kw))
+    console.print()
+
+
+# ---------------------------------------------------------------------------
+# Adoption — did the agent actually use relic, or fall back to grep?
+#
+# Parses Claude Code transcripts (~/.claude/projects/<slug>/*.jsonl) and
+# counts relic_* tool calls vs Grep/Glob per session. Turns "the agent
+# still greps a lot" from an anecdote into a number you can watch move
+# after installing the hook suite.
+# ---------------------------------------------------------------------------
+
+_LOOKUP_TOOLS = {"Grep", "Glob"}
+_READ_TOOLS = {"Read"}
+
+
+def _project_slug(project_root: Path) -> str:
+    """Claude Code flattens the project path into a directory name."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(project_root.resolve()))
+
+
+def _count_session_tools(transcript: Path) -> dict | None:
+    """Count tool_use calls in one transcript. None if unreadable/empty."""
+    counts = {"relic": 0, "lookup": 0, "read": 0}
+    try:
+        with transcript.open(encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                content = (entry.get("message") or {}).get("content")
+                if not isinstance(content, list):
+                    continue
+                for block in content:
+                    if not isinstance(block, dict) or block.get("type") != "tool_use":
+                        continue
+                    name = block.get("name", "")
+                    if "relic" in name:
+                        counts["relic"] += 1
+                    elif name in _LOOKUP_TOOLS:
+                        counts["lookup"] += 1
+                    elif name in _READ_TOOLS:
+                        counts["read"] += 1
+                    elif name == "Bash":
+                        # grep/rg via the shell is still a lookup the graph
+                        # could have answered
+                        cmd = str((block.get("input") or {}).get("command", ""))
+                        if re.search(r"\b(grep|rg)\b", cmd):
+                            counts["lookup"] += 1
+    except OSError:
+        return None
+    if not any(counts.values()):
+        return None
+    return counts
+
+
+def compute_adoption(project_root: Path, claude_dir: Path | None = None, limit_sessions: int = 30) -> dict | None:
+    """Aggregate relic-vs-grep tool usage across recent Claude Code sessions.
+
+    Returns None when no transcripts exist for this project.
+    """
+    base = claude_dir or (Path.home() / ".claude" / "projects")
+    transcript_dir = base / _project_slug(project_root)
+    if not transcript_dir.is_dir():
+        return None
+
+    transcripts = sorted(transcript_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    sessions: list[dict] = []
+    for t in transcripts[:limit_sessions]:
+        counts = _count_session_tools(t)
+        if counts is None:
+            continue
+        counts["date"] = datetime.fromtimestamp(t.stat().st_mtime).strftime("%Y-%m-%d")
+        sessions.append(counts)
+
+    if not sessions:
+        return None
+
+    relic_total = sum(s["relic"] for s in sessions)
+    lookup_total = sum(s["lookup"] for s in sessions)
+    read_total = sum(s["read"] for s in sessions)
+    denom = relic_total + lookup_total
+    return {
+        "sessions": sessions,
+        "relic_calls": relic_total,
+        "lookup_calls": lookup_total,
+        "read_calls": read_total,
+        "adoption_pct": round(100 * relic_total / denom) if denom else 0,
+        "sessions_with_zero_relic": sum(1 for s in sessions if s["relic"] == 0),
+    }
+
+
+def render_adoption(adoption: dict | None, console) -> None:
+    console.print(style.header("audit --adoption"))
+    console.print()
+    if adoption is None:
+        console.print(style.dim("   no Claude Code transcripts found for this project"))
+        console.print()
+        return
+    kw = 28
+    n = len(adoption["sessions"])
+    console.print(style.kv("sessions analyzed", str(n), key_width=kw))
+    console.print(style.kv("relic calls", str(adoption["relic_calls"]), key_width=kw))
+    console.print(style.kv("grep/glob calls", str(adoption["lookup_calls"]), key_width=kw))
+    console.print(style.kv("read calls", str(adoption["read_calls"]), key_width=kw))
+    console.print(style.kv("lookup adoption", f"{adoption['adoption_pct']}%  (relic vs relic+grep)", key_width=kw))
+    zero = adoption["sessions_with_zero_relic"]
+    if zero:
+        console.print(style.kv("sessions with zero relic", str(zero), key_width=kw))
+    console.print()
+    console.print(style.dim("   last sessions (newest first):"))
+    for s in adoption["sessions"][:10]:
+        total = s["relic"] + s["lookup"]
+        pct = f"{round(100 * s['relic'] / total)}%" if total else "—"
+        console.print(f"   {s['date']}   relic {s['relic']:>3}   grep/glob {s['lookup']:>3}   adoption {pct:>4}")
     console.print()
 
 

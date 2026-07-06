@@ -140,9 +140,11 @@ def project_init() -> None:
     console.print(style.dim("next:"))
     arrow = style.ARROW
     sec = style.SECONDARY
-    console.print(f"   {arrow}  [bold {sec}]relic --init cursor[/]   set up Cursor")
-    console.print(f"   {arrow}  [bold {sec}]relic --init claude[/]   set up Claude Code")
-    console.print(f"   {arrow}  [bold {sec}]relic query <file>[/]    query the graph")
+    console.print(f"   {arrow}  [bold {sec}]relic --init cursor[/]     set up Cursor")
+    console.print(f"   {arrow}  [bold {sec}]relic --init claude[/]     set up Claude Code")
+    console.print(f"   {arrow}  [bold {sec}]relic --init copilot[/]    set up GitHub Copilot")
+    console.print(f"   {arrow}  [bold {sec}]relic --init windsurf[/]   set up Windsurf")
+    console.print(f"   {arrow}  [bold {sec}]relic query <file>[/]      query the graph")
 
 
 @app.command(name="index")
@@ -387,9 +389,45 @@ def mcp_cmd() -> None:
     run_mcp()
 
 
+@app.command(name="doctor")
+def doctor_cmd(
+    no_connect: bool = typer.Option(False, "--no-connect", help="Skip the `claude mcp list` connection check."),
+) -> None:
+    """Verify the relic installation end to end.
+
+    Checks the index, the relic binary on PATH (version drift breaks
+    hooks), MCP registration, stale settings keys, the Claude Code hook
+    suite, the instructions block, and — unless --no-connect — whether
+    Claude Code actually reports the server as connected. Config files
+    can all look right while the server is silently absent; this catches
+    that.
+    """
+    from relic.doctor import render_doctor, run_doctor
+
+    checks = run_doctor(PROJECT_ROOT, connect_check=not no_connect)
+    raise typer.Exit(render_doctor(checks, console))
+
+
+@app.command(name="hook", hidden=True)
+def hook_cmd(
+    name: str = typer.Argument(..., help="Hook handler: session-start, post-edit, pre-grep."),
+) -> None:
+    """Claude Code hook entrypoint — reads the event payload from stdin,
+    writes a hook JSON response to stdout, always exits 0.
+
+    Installed into .claude/settings.json by `relic --init claude`.
+    """
+    from relic.hooks import run_hook
+
+    raise typer.Exit(run_hook(name))
+
+
 @app.command(name="audit")
 def audit_cmd(
     usage: bool = typer.Option(False, "--usage", help="Show MCP call usage stats instead of token footprint."),
+    adoption: bool = typer.Option(
+        False, "--adoption", help="Show relic-vs-grep adoption rate from Claude Code transcripts."
+    ),
 ) -> None:
     """Measure relic's own token footprint in the agent context.
 
@@ -399,10 +437,17 @@ def audit_cmd(
     itself part of the 73% overhead problem documented for AI coding
     agents — the baseline tax should stay well under 1,500 tokens.
 
-    Pass --usage to show MCP call counts and response token totals instead.
+    Pass --usage for MCP call counts, or --adoption to see how often the
+    agent actually reached for relic instead of Grep/Glob across recent
+    Claude Code sessions in this project.
     """
     if usage:
         render_usage_audit(compute_usage_audit(KNOWLEDGE_DIR), console)
+        return
+    if adoption:
+        from relic.audit import compute_adoption, render_adoption
+
+        render_adoption(compute_adoption(PROJECT_ROOT), console)
         return
     audit = compute_audit(PROJECT_ROOT, KNOWLEDGE_DIR)
     render_audit(audit, console)

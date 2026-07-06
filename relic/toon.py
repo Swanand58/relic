@@ -25,11 +25,9 @@ if TYPE_CHECKING:
 def _safe(value: Any) -> str:
     """Render a primitive value safe for a TOON cell (no commas or newlines)."""
     s = str(value) if value is not None else ""
-    # Replace commas and newlines that would break tabular parsing
     s = s.replace("\n", " ").replace("\r", "")
-    # Only quote if contains comma
     if "," in s:
-        s = f'"{s}"'
+        s = '"' + s.replace('"', '\\"') + '"'
     return s
 
 

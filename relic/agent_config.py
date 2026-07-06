@@ -244,7 +244,15 @@ def uninit_agent(agent_key: str, project_root: Path) -> None:
     agent = AGENTS[agent_key]
     target = project_root / agent["path"]
     action = _remove_block(target)
+    # A rules file we created that now holds only our preamble is ours to delete.
+    preamble = agent.get("preamble", "")
+    if preamble and target.exists() and target.read_text(encoding="utf-8").strip() == preamble.strip():
+        target.unlink()
     console.print(f"[green]✓[/green] [bold]{agent['name']}[/bold] — instructions {action} [dim]{target}[/dim]")
+
+    for legacy in agent.get("legacy_paths", []):
+        if _remove_block(project_root / legacy) == "removed":
+            console.print(f"[green]✓[/green] [bold]{agent['name']}[/bold] — removed block from [dim]{legacy}[/dim]")
 
     if "mcp_config" in agent:
         mcp_action = _remove_mcp_config(agent_key, project_root)
@@ -256,13 +264,18 @@ def uninit_agent(agent_key: str, project_root: Path) -> None:
         console.print(f"[green]✓[/green] [bold]Claude Code hooks[/bold] — {hook_action}")
 
 
-def _upsert_block(file_path: Path, content: str) -> str:
-    """Insert or replace the relic block in a file. Returns 'created' or 'updated'."""
+def _upsert_block(file_path: Path, content: str, preamble: str = "") -> str:
+    """Insert or replace the relic block in a file. Returns 'created' or 'updated'.
+
+    *preamble* is prepended only when the file is created from scratch —
+    used for Cursor .mdc frontmatter (alwaysApply). Existing files keep
+    whatever header they already have.
+    """
     block = _wrap_block(content)
 
     if not file_path.exists():
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(block, encoding="utf-8")
+        file_path.write_text(preamble + block, encoding="utf-8")
         return "created"
 
     existing = file_path.read_text(encoding="utf-8")
@@ -300,7 +313,11 @@ AGENTS: dict[str, dict] = {
     },
     "cursor": {
         "name": "Cursor",
-        "path": ".cursorrules",
+        # Modern Cursor rules file — alwaysApply keeps it in context every turn,
+        # unlike the deprecated .cursorrules (still cleaned up via legacy_paths).
+        "path": ".cursor/rules/relic.mdc",
+        "preamble": ("---\ndescription: Relic codebase knowledge graph — query before edit\nalwaysApply: true\n---\n\n"),
+        "legacy_paths": [".cursorrules"],
         # Project-level Cursor MCP config — takes precedence over global ~/.cursor/mcp.json
         "mcp_config": ".cursor/mcp.json",
         "mcp_key": "mcpServers",
@@ -437,8 +454,13 @@ def init_agent(agent_key: str, project_root: Path) -> None:
     agent = AGENTS[agent_key]
     target = project_root / agent["path"]
     instructions = RELIC_INSTRUCTIONS.replace(RELIC_EXAMPLE_PLACEHOLDER, _pick_example_file(project_root))
-    action = _upsert_block(target, instructions)
+    action = _upsert_block(target, instructions, preamble=agent.get("preamble", ""))
     console.print(f"[green]✓[/green] [bold]{agent['name']}[/bold] — {action} [dim]{target}[/dim]")
+
+    # Migrate away from deprecated locations (e.g. Cursor's legacy .cursorrules)
+    for legacy in agent.get("legacy_paths", []):
+        if _remove_block(project_root / legacy) == "removed":
+            console.print(f"[green]✓[/green] [bold]{agent['name']}[/bold] — migrated block out of [dim]{legacy}[/dim]")
 
     if "mcp_config" in agent:
         mcp_action = _write_mcp_config(agent_key, project_root)

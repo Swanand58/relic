@@ -960,7 +960,9 @@ def _briefing_body(task: str | None) -> str:
                 if age_s > 7200:
                     h = age_s // 3600
                     m = (age_s % 3600) // 60
-                    cp_body += f"\n\nWARNING: checkpoint is {h}h {m}m old — verify next_steps still reflect current state."
+                    cp_body += (
+                        f"\n\nWARNING: checkpoint is {h}h {m}m old — verify next_steps still reflect current state."
+                    )
             except ValueError:
                 pass
         lines.append(cp_body)

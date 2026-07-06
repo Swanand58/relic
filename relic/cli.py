@@ -389,6 +389,20 @@ def mcp_cmd() -> None:
     run_mcp()
 
 
+@app.command(name="hook", hidden=True)
+def hook_cmd(
+    name: str = typer.Argument(..., help="Hook handler: session-start, post-edit, pre-grep."),
+) -> None:
+    """Claude Code hook entrypoint — reads the event payload from stdin,
+    writes a hook JSON response to stdout, always exits 0.
+
+    Installed into .claude/settings.json by `relic --init claude`.
+    """
+    from relic.hooks import run_hook
+
+    raise typer.Exit(run_hook(name))
+
+
 @app.command(name="audit")
 def audit_cmd(
     usage: bool = typer.Option(False, "--usage", help="Show MCP call usage stats instead of token footprint."),

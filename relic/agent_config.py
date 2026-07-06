@@ -251,6 +251,10 @@ def uninit_agent(agent_key: str, project_root: Path) -> None:
         config_path = _resolve_mcp_path(agent["mcp_config"], project_root)
         console.print(f"[green]✓[/green] [bold]{agent['name']} MCP[/bold] — {mcp_action} [dim]{config_path}[/dim]")
 
+    if agent_key == "claude":
+        hook_action = _remove_claude_hooks(project_root)
+        console.print(f"[green]✓[/green] [bold]Claude Code hooks[/bold] — {hook_action}")
+
 
 def _upsert_block(file_path: Path, content: str) -> str:
     """Insert or replace the relic block in a file. Returns 'created' or 'updated'."""
@@ -354,35 +358,78 @@ def _write_mcp_config(agent_key: str, project_root: Path) -> str:
     return action
 
 
-def _strip_stale_claude_hooks(project_root: Path) -> None:
-    """Remove stale relic PreToolUse hooks written by older relic versions into .claude/settings.json."""
+# Claude Code hook suite — structural enforcement that survives context
+# growth and compaction, unlike prose instructions. Handlers in relic/hooks.py.
+_CLAUDE_HOOKS: dict[str, dict[str, str]] = {
+    "SessionStart": {"matcher": "startup|resume|compact", "command": "relic hook session-start"},
+    "PostToolUse": {"matcher": "Edit|Write|MultiEdit", "command": "relic hook post-edit"},
+    "PreToolUse": {"matcher": "Grep|Glob", "command": "relic hook pre-grep"},
+}
+
+
+def _is_relic_hook_entry(entry: object) -> bool:
+    return isinstance(entry, dict) and any(
+        isinstance(h, dict) and "relic" in h.get("command", "") for h in entry.get("hooks", [])
+    )
+
+
+def _read_claude_settings(project_root: Path) -> tuple[Path, dict]:
     settings_path = project_root / ".claude" / "settings.json"
-    if not settings_path.exists():
-        return
-    try:
-        config = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return
-    hooks = config.get("hooks", {})
-    pre_tool_use = hooks.get("PreToolUse", [])
-    cleaned = [
-        entry
-        for entry in pre_tool_use
-        if not (
-            isinstance(entry, dict)
-            and any(isinstance(h, dict) and "relic" in h.get("command", "") for h in entry.get("hooks", []))
+    if settings_path.exists():
+        try:
+            return settings_path, json.loads(settings_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+    return settings_path, {}
+
+
+def _write_claude_hooks(project_root: Path) -> str:
+    """Install (or refresh) the relic hook suite in .claude/settings.json.
+
+    Idempotent: strips any previous relic hook entries (including ones from
+    older relic versions) before appending the current suite. Never touches
+    non-relic hooks or other settings keys.
+    """
+    settings_path, config = _read_claude_settings(project_root)
+    hooks = config.setdefault("hooks", {})
+    for event, spec in _CLAUDE_HOOKS.items():
+        entries = [e for e in hooks.get(event, []) if not _is_relic_hook_entry(e)]
+        entries.append(
+            {
+                "matcher": spec["matcher"],
+                "hooks": [{"type": "command", "command": spec["command"]}],
+            }
         )
-    ]
-    if cleaned == pre_tool_use:
-        return
-    hooks["PreToolUse"] = cleaned
-    if not cleaned:
-        del hooks["PreToolUse"]
+        hooks[event] = entries
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return "installed"
+
+
+def _remove_claude_hooks(project_root: Path) -> str:
+    """Strip all relic hook entries from .claude/settings.json."""
+    settings_path, config = _read_claude_settings(project_root)
+    hooks = config.get("hooks", {})
+    if not hooks:
+        return "not_found"
+    changed = False
+    for event in list(hooks):
+        cleaned = [e for e in hooks[event] if not _is_relic_hook_entry(e)]
+        if cleaned != hooks[event]:
+            changed = True
+            if cleaned:
+                hooks[event] = cleaned
+            else:
+                del hooks[event]
+    if not changed:
+        return "not_found"
     if not hooks:
         config.pop("hooks", None)
+    if config:
+        settings_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     else:
-        config["hooks"] = hooks
-    settings_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        settings_path.unlink()
+    return "removed"
 
 
 def init_agent(agent_key: str, project_root: Path) -> None:
@@ -402,7 +449,11 @@ def init_agent(agent_key: str, project_root: Path) -> None:
         )
 
     if agent_key == "claude":
-        _strip_stale_claude_hooks(project_root)
+        hook_action = _write_claude_hooks(project_root)
+        console.print(
+            f"[green]✓[/green] [bold]Claude Code hooks[/bold] — {hook_action} "
+            "[dim].claude/settings.json (session-start, post-edit, pre-grep)[/dim]"
+        )
 
 
 def init_all_agents(project_root: Path) -> None:

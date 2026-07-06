@@ -58,9 +58,7 @@ class TestAutoBriefing:
 
 class TestAutoReindex:
     def test_stale_index_refreshes_before_search(self, tmp_project: Path):
-        (tmp_project / "src" / "brand_new.py").write_text(
-            "def brand_new_symbol():\n    return 1\n", encoding="utf-8"
-        )
+        (tmp_project / "src" / "brand_new.py").write_text("def brand_new_symbol():\n    return 1\n", encoding="utf-8")
         srv._freshness.invalidate()
         out = asyncio.run(srv.call_tool("relic_search", {"query": "brand_new_symbol"}))
         text = out[0].text

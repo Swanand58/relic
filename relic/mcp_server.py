@@ -166,6 +166,7 @@ def _maybe_queue_briefing(tool_name: str) -> None:
         return
     _add_note("session_briefing (auto — first call this session):\n" + briefing)
 
+
 # ---------------------------------------------------------------------------
 # Usage tracking (in-process, persisted to .knowledge/usage.json)
 # ---------------------------------------------------------------------------

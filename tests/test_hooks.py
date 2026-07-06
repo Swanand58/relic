@@ -104,9 +104,7 @@ class TestHookInstallation:
                 {
                     "permissions": {"allow": ["Bash(ls:*)"]},
                     "hooks": {
-                        "PreToolUse": [
-                            {"matcher": "Bash", "hooks": [{"type": "command", "command": "my-linter"}]}
-                        ]
+                        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-linter"}]}]
                     },
                 }
             )
@@ -123,13 +121,7 @@ class TestHookInstallation:
         settings.parent.mkdir(parents=True)
         settings.write_text(
             json.dumps(
-                {
-                    "hooks": {
-                        "PreToolUse": [
-                            {"matcher": "Bash", "hooks": [{"type": "command", "command": "my-linter"}]}
-                        ]
-                    }
-                }
+                {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-linter"}]}]}}
             )
         )
         _write_claude_hooks(tmp_path)

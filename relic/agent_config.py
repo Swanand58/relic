@@ -238,7 +238,9 @@ AGENTS: dict[str, dict] = {
         # Modern Cursor rules file — alwaysApply keeps it in context every turn,
         # unlike the deprecated .cursorrules (still cleaned up via legacy_paths).
         "path": ".cursor/rules/relic.mdc",
-        "preamble": ("---\ndescription: Relic codebase knowledge graph — query before edit\nalwaysApply: true\n---\n\n"),
+        "preamble": (
+            "---\ndescription: Relic codebase knowledge graph — query before edit\nalwaysApply: true\n---\n\n"
+        ),
         "legacy_paths": [".cursorrules"],
         # Project-level Cursor MCP config — takes precedence over global ~/.cursor/mcp.json
         "mcp_config": ".cursor/mcp.json",
